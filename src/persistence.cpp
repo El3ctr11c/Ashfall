@@ -1,4 +1,5 @@
 #include "ashfall/persistence.hpp"
+#include "ashfall/terrain.hpp"
 
 #include <sqlite3.h>
 
@@ -6,12 +7,15 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <set>
 #include <string>
+#include <utility>
 
 namespace ashfall {
 namespace {
 // Versions 1 and 2 belonged to the block world, which this build cannot open.
-constexpr std::int64_t SchemaVersion = 3;
+// Version 3 was the first smooth world; it is upgraded in place after a backup.
+constexpr std::int64_t SchemaVersion = 4;
 constexpr double InventoryLimit = 1.0e9;
 
 [[noreturn]] void databaseError(sqlite3* db, const std::string& operation) {
@@ -128,10 +132,54 @@ std::int64_t metadata(sqlite3* db, const char* key) {
     return readInteger(query.get(), 0);
 }
 
+// Adds new item slots and records where this world was already explored, so the ground
+// under old digging and beacons keeps its shape when ruins appear everywhere else.
+void upgradeFrom3(sqlite3* db, const std::filesystem::path& path) {
+    auto backup = path;
+    backup += ".v3-backup";
+    for (int i = 2; std::filesystem::exists(backup); ++i) {
+        backup = path;
+        backup += ".v3-backup" + std::to_string(i);
+    }
+    {
+        Statement copy(db, "VACUUM INTO ?1"); // includes anything still in the write-ahead log
+        const auto utf8 = backup.u8string();
+        sqlite3_bind_text(copy.get(), 1, reinterpret_cast<const char*>(utf8.c_str()), -1, SQLITE_TRANSIENT);
+        copy.row();
+    }
+    std::set<std::pair<int, int>> cells;
+    const auto mark = [&cells](double x, double z) {
+        if (!(std::abs(x) <= WorldLimit && std::abs(z) <= WorldLimit)) return;
+        cells.emplace(static_cast<int>(std::floor(x / Terrain::SettledCell)), static_cast<int>(std::floor(z / Terrain::SettledCell)));
+    };
+    for (const char* sql : {"SELECT x,z FROM player", "SELECT x,z FROM beacons"}) {
+        Statement query(db, sql);
+        while (query.row()) mark(readReal(query.get(), 0), readReal(query.get(), 1));
+    }
+    {
+        Statement query(db, "SELECT cx,cz FROM columns");
+        while (query.row()) mark(static_cast<double>(readInteger(query.get(), 0)) * ChunkSize + 8.0, static_cast<double>(readInteger(query.get(), 1)) * ChunkSize + 8.0);
+    }
+    execute(db, "BEGIN IMMEDIATE");
+    try {
+        execute(db, "CREATE TABLE settled(cx INTEGER NOT NULL,cz INTEGER NOT NULL,PRIMARY KEY(cx,cz))");
+        Statement insert(db, "INSERT INTO settled(cx,cz) VALUES(?1,?2)");
+        for (const auto& [x, z] : cells) { insert.integer(1, x); insert.integer(2, z); insert.row(); insert.reset(); }
+        execute(db, "INSERT INTO inventory(item,amount) SELECT value,0 FROM (SELECT 5 AS value UNION SELECT 6 UNION SELECT 7 UNION SELECT 8 "
+                    "UNION SELECT 9 UNION SELECT 10) WHERE EXISTS(SELECT 1 FROM player);"
+                    "UPDATE metadata SET value=4 WHERE key='schema_version'; UPDATE metadata SET value=3 WHERE key='generator_version'");
+        execute(db, "COMMIT");
+    } catch (...) {
+        sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
+        throw;
+    }
+}
+
 } // namespace
 
 struct SaveStore::Impl {
     sqlite3* db = nullptr;
+    std::vector<glm::ivec2> settled;
     std::uint32_t seed{};
     ~Impl() { if (db) sqlite3_close_v2(db); }
 };
@@ -165,7 +213,8 @@ SaveStore::SaveStore(const std::filesystem::path& path, std::uint32_t requestedS
                 "z REAL NOT NULL,yaw REAL NOT NULL,pitch REAL NOT NULL,selected INTEGER NOT NULL,"
                 "day_time REAL NOT NULL,health REAL NOT NULL);"
                 "CREATE TABLE inventory(item INTEGER PRIMARY KEY,amount REAL NOT NULL);"
-                "CREATE TABLE beacons(id INTEGER PRIMARY KEY,x REAL NOT NULL,y REAL NOT NULL,z REAL NOT NULL);");
+                "CREATE TABLE beacons(id INTEGER PRIMARY KEY,x REAL NOT NULL,y REAL NOT NULL,z REAL NOT NULL);"
+                "CREATE TABLE settled(cx INTEGER NOT NULL,cz INTEGER NOT NULL,PRIMARY KEY(cx,cz));");
             Statement insert(impl_->db, "INSERT INTO metadata(key,value) VALUES(?1,?2)");
             const char* keys[] = {"schema_version", "generator_version", "seed"};
             const std::int64_t values[] = {SchemaVersion, GeneratorVersion, requestedSeed};
@@ -181,7 +230,11 @@ SaveStore::SaveStore(const std::filesystem::path& path, std::uint32_t requestedS
             throw;
         }
     }
-    const auto schema = metadata(impl_->db, "schema_version");
+    auto schema = metadata(impl_->db, "schema_version");
+    if (schema == 3 && metadata(impl_->db, "generator_version") == 2) {
+        upgradeFrom3(impl_->db, path);
+        schema = metadata(impl_->db, "schema_version");
+    }
     if (schema == 1 || schema == 2) {
         throw std::runtime_error("This save is from the block-based version of Ashfall and was not changed. "
                                  "Choose another save_path, or open it with the main branch");
@@ -197,6 +250,14 @@ SaveStore::SaveStore(const std::filesystem::path& path, std::uint32_t requestedS
         throw std::runtime_error("Save contains an invalid world seed");
     }
     impl_->seed = static_cast<std::uint32_t>(storedSeed);
+    {
+        Statement cells(impl_->db, "SELECT cx,cz FROM settled");
+        while (cells.row()) {
+            const auto x = readInteger(cells.get(), 0), z = readInteger(cells.get(), 1);
+            if (std::abs(x) > WorldLimit || std::abs(z) > WorldLimit) throw std::runtime_error("Save contains an invalid settled area");
+            impl_->settled.emplace_back(static_cast<int>(x), static_cast<int>(z));
+        }
+    }
     // Validate the schema and player before allowing subsequent writes.
     (void)loadPlayer();
     Statement columns(impl_->db, "SELECT cx,cz,edits FROM columns LIMIT 0");
@@ -206,6 +267,7 @@ SaveStore::SaveStore(const std::filesystem::path& path, std::uint32_t requestedS
 
 SaveStore::~SaveStore() = default;
 std::uint32_t SaveStore::seed() const { return impl_->seed; }
+const std::vector<glm::ivec2>& SaveStore::settled() const { return impl_->settled; }
 
 std::optional<PlayerState> SaveStore::loadPlayer() const {
     Statement query(impl_->db, "SELECT x,y,z,yaw,pitch,selected,day_time,health FROM player WHERE id=1");

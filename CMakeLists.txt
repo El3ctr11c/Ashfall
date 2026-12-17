@@ -34,7 +34,7 @@ else()
 endif()
 
 add_library(ashfall_core
-    src/terrain.cpp src/mesh.cpp src/persistence.cpp src/world.cpp src/player.cpp src/creatures.cpp src/character.cpp src/config.cpp)
+    src/items.cpp src/terrain.cpp src/ruins.cpp src/mesh.cpp src/persistence.cpp src/world.cpp src/player.cpp src/creatures.cpp src/character.cpp src/config.cpp)
 target_include_directories(ashfall_core PUBLIC include)
 target_link_libraries(ashfall_core PUBLIC glm::glm ${ASHFALL_SQLITE} Threads::Threads ashfall_options)
 

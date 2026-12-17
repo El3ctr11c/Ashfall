@@ -61,7 +61,7 @@ void testWorld() {
         invalid = player;
         invalid.inventory[0] = -1.0;
         expectFailure([&] { save.save({}, invalid); }, "negative inventory must be rejected");
-        const std::vector<ColumnRecord> bad = {{{0, 0}, {{editKey(0, 5, 0), {5, 0x8F}}}}};
+        const std::vector<ColumnRecord> bad = {{{0, 0}, {{editKey(0, 5, 0), {5, 0xFE}}}}};
         expectFailure([&] { save.save(bad, player); }, "unknown material must be rejected");
     }
     {
@@ -165,10 +165,49 @@ void testWorld() {
 
     rawSql(path, "UPDATE metadata SET value=999 WHERE key='generator_version'");
     expectFailure([&] { SaveStore s(path, 0); }, "incompatible generator must be rejected");
-    rawSql(path, "UPDATE metadata SET value=2 WHERE key='generator_version'; UPDATE columns SET edits=x'0000ff' WHERE cx=-1");
+    rawSql(path, "UPDATE metadata SET value=3 WHERE key='generator_version'; UPDATE columns SET edits=x'0000ff' WHERE cx=-1");
     { SaveStore s(path, 0); expectFailure([&] { (void)s.loadColumn({-1, 0}); }, "damaged terrain must be reported"); }
     rawSql(path, "DELETE FROM inventory WHERE item=3");
     expectFailure([&] { SaveStore s(path, 0); }, "incomplete inventory must be rejected");
+    // A world from before ruins is backed up, keeps its explored land, and gains the new items.
+    const auto older = temporary.path / "older.sqlite";
+    { SaveStore s(older, 420); s.save(terrain, player); }
+    rawSql(older, "DROP TABLE settled; DELETE FROM inventory WHERE item>4; UPDATE metadata SET value=3 WHERE key='schema_version'; UPDATE metadata SET value=2 WHERE key='generator_version'");
+    {
+        SaveStore s(older, 0);
+        const auto upgraded = s.loadPlayer();
+        require(upgraded && upgraded->inventory == player.inventory && upgraded->beacons == player.beacons, "upgrade must keep the player");
+        require(s.loadColumn({-1, 0}).size() == 2, "upgrade must keep terrain edits");
+        const auto& settled = s.settled();
+        require(std::find(settled.begin(), settled.end(), glm::ivec2(-1, 0)) != settled.end() &&
+                std::find(settled.begin(), settled.end(), glm::ivec2(2, 2)) != settled.end(), "edited columns must count as settled");
+    }
+    require(std::filesystem::exists(older.string() + ".v3-backup"), "upgrade must leave a backup");
+    { SaveStore s(older, 0); require(!s.settled().empty(), "settled land must survive reopening"); }
+    require(!std::filesystem::exists(older.string() + ".v3-backup2"), "an upgrade happens only once");
+
+    // Searching removes a prop for good without reshaping the ground.
+    const auto lootPath = temporary.path / "loot.sqlite";
+    {
+        SaveStore s(lootPath, 420);
+        World world(s, 1, 1);
+        std::optional<World::Find> found;
+        for (const auto& ruin : world.terrain().ruins(-400, -400, 400, 400)) {
+            world.loadSpawn(ruin.base.x, ruin.base.z);
+            if ((found = world.find(ruin.base, {1, 0, 0}, 6.0))) break;
+        }
+        require(found.has_value(), "a ruin must hold something searchable");
+        const double before = world.field(found->position).density;
+        const auto taken = world.take(*found);
+        require(!taken.fallen.empty() && taken.fallen[0].kind == found->kind && taken.soil == 0.0, "searching must yield the prop");
+        require(world.field(found->position).density == before, "searching must not move the ground");
+        world.save(PlayerState{});
+        const auto again = world.find(found->position, {1, 0, 0}, 0.5);
+        require(!again, "a searched prop must be gone");
+        World reopened(s, 1, 1);
+        reopened.loadSpawn(found->position.x, found->position.z);
+        require(!reopened.find(found->position, {1, 0, 0}, 0.5), "a searched prop must stay gone after reloading");
+    }
     const auto blocks = temporary.path / "blocks.sqlite";
     rawSql(blocks, "CREATE TABLE metadata(key TEXT PRIMARY KEY,value INTEGER NOT NULL); INSERT INTO metadata VALUES"
                    "('schema_version',2),('generator_version',1),('seed',420); CREATE TABLE edits(x INTEGER)");

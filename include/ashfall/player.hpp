@@ -30,8 +30,12 @@ public:
     void releaseTool() { plane_.reset(); } // the next Flatten picks a new plane
     void resizeBrush(double change);
     [[nodiscard]] double brush() const { return brush_; }
-    std::string craftBeacon(); // 3 iron + 2 crystal
-    std::string craftCharge(); // 2 iron + 1 crystal
+    double gain(Item item, double wanted); // respects the carrying limit; returns what fit
+    [[nodiscard]] bool canCraft(const Recipe& recipe) const;
+    std::string craft(const Recipe& recipe);
+    std::string craft(Item item);
+    std::string useMedkit();
+    std::string collect(const SculptResult& result); // loot from props that came loose
     std::string placeBeacon(const std::optional<RayHit>& hit);
     std::string takeBeacon(const World& world); // the one being looked at, if any
     void settleBeacons(const World& world, double dt); // they fall when undermined
@@ -46,7 +50,7 @@ private:
     PlayerState state_;
     glm::dvec3 velocity_{}, push_{};
     double hurt_ = 0.0, sinceHurt_ = 1.0e3, walked_ = 0.0;
-    bool grounded_ = false;
+    bool grounded_ = false, jumpHeld_ = false, boosted_ = false;
     double brush_ = 1.8, pending_ = 0.0;
     struct Plane { glm::dvec3 point, normal; };
     std::optional<Plane> plane_;

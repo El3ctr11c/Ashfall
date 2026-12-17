@@ -1,12 +1,27 @@
 #pragma once
 #include "ashfall/character.hpp"
 #include "ashfall/creatures.hpp"
+#include <cmath>
 #include <memory>
 #include <span>
 #include <string>
 namespace ashfall {
 struct RenderStats {
     std::size_t drawCalls{}, triangles{}, meshBytes{};
+};
+struct UiRect {
+    float x{}, y{}, w{}, h{};
+    [[nodiscard]] bool contains(glm::vec2 p) const { return p.x >= x && p.x < x + w && p.y >= y && p.y < y + h; }
+};
+// Where the inventory screen puts things, shared by drawing and mouse input.
+struct InventoryLayout {
+    int width{}, height{};
+    static constexpr float Wide = 612, Tall = 344, Card = 92, CardTall = 62, RowTall = 41;
+    [[nodiscard]] UiRect panel() const { return {std::floor((static_cast<float>(width) - Wide) / 2), std::floor((static_cast<float>(height) - Tall) / 2), Wide, Tall}; }
+    [[nodiscard]] UiRect item(std::size_t i) const {
+        return {panel().x + 12 + static_cast<float>(i % 3) * (Card + 4), panel().y + 46 + static_cast<float>(i / 3) * (CardTall + 4), Card, CardTall};
+    }
+    [[nodiscard]] UiRect recipe(std::size_t i) const { return {panel().x + 312, panel().y + 46 + static_cast<float>(i) * (RowTall + 3), 288, RowTall}; }
 };
 struct HudState {
     double fps{}, frameMs{};
@@ -17,6 +32,9 @@ struct HudState {
     float enemyHealth = 0.0F; // fraction
     double brush = 1.8, time = 0.0;
     bool working = false; // a terrain tool is running
+    std::string prompt; // what E would do here
+    bool inventory = false;
+    glm::vec2 cursor{-1.0F}; // in framebuffer pixels, while the inventory is open
     bool paused = false, help = true, debug = false;
     int radius = 4;
 };

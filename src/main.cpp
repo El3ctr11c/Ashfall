@@ -199,7 +199,7 @@ int run(const Arguments& args,const char* program) {
              <<", radius "<<config.viewRadius<<", workers "<<config.workers<<'\n';
     HudState hud;hud.radius=config.viewRadius;
     if(model) hud.credit="CHARACTER MODELS BY @EVANCIAO";
-    hud.message="DIG IN BEFORE DARK. FIND IRON AND CRYSTAL BELOW.";
+    hud.message="SOMEONE LIVED HERE ONCE. SEARCH WHAT THEY LEFT.";
     double messageUntil=glfwGetTime()+9;
     double previous=glfwGetTime(),start=previous,autosaveAt=previous+config.autosaveSeconds;
     double accumulator=0,strikeCooldown=0,slugCooldown=0,frameAverage=1.0/60.0,titleAt=previous;
@@ -213,22 +213,50 @@ int run(const Arguments& args,const char* program) {
     };
     auto held=[&](int key){return glfwGetKey(window.get(),key)==GLFW_PRESS;};
     auto pressed=[&](int key){return input.pressed[static_cast<std::size_t>(key)];};
-    bool cleanExit=false,mouseWasDown=false,rightWasDown=false;
+    const auto openBag=[&](bool open) {
+        hud.inventory=open;
+        capture(window.get(),input,!open);
+    };
+    const auto propName=[](PropKind kind) -> std::string {
+        switch(kind) {
+        case PropKind::Crystal: return "CRYSTALS";
+        case PropKind::ScrapHeap: return "SCRAP HEAP";
+        case PropKind::Machine: return "DEAD MACHINE";
+        default: return "WRECK";
+        }
+    };
+    bool cleanExit=false,mouseWasDown=false,rightWasDown=false,clickHeld=false;
     while(!glfwWindowShouldClose(window.get())) {
         const double now=glfwGetTime(),rawDt=now-previous;
         previous=now;
         const double dt=std::min(rawDt,0.1);
         frameAverage=frameAverage*0.95+rawDt*0.05;
         input.pressed.fill(false);glfwPollEvents();
-        if(pressed(GLFW_KEY_ESCAPE)||input.focusLost) {
+        if(input.focusLost) hud.inventory=false;
+        if(hud.inventory && (pressed(GLFW_KEY_ESCAPE)||pressed(GLFW_KEY_TAB)||pressed(GLFW_KEY_I))) openBag(false);
+        else if(input.captured && !session.player.dead() && (pressed(GLFW_KEY_TAB)||pressed(GLFW_KEY_I))) openBag(true);
+        else if(pressed(GLFW_KEY_ESCAPE)||input.focusLost) {
             const bool enable=input.focusLost?false:!input.captured;
             input.focusLost=false;capture(window.get(),input,enable);
         }
         bool resumed=false;
-        if(!input.captured && glfwGetMouseButton(window.get(),GLFW_MOUSE_BUTTON_LEFT)==GLFW_PRESS && glfwGetWindowAttrib(window.get(),GLFW_FOCUSED)) {
+        const bool clicked=glfwGetMouseButton(window.get(),GLFW_MOUSE_BUTTON_LEFT)==GLFW_PRESS;
+        if(!input.captured && !hud.inventory && glfwGetMouseButton(window.get(),GLFW_MOUSE_BUTTON_LEFT)==GLFW_PRESS && glfwGetWindowAttrib(window.get(),GLFW_FOCUSED)) {
             capture(window.get(),input,true);resumed=true;
         }
-        hud.paused=!input.captured;
+        hud.paused=!input.captured && !hud.inventory;
+        if(hud.inventory) {
+            int windowWidth=0,windowHeight=0,pixelWidth=0,pixelHeight=0;
+            glfwGetWindowSize(window.get(),&windowWidth,&windowHeight);glfwGetFramebufferSize(window.get(),&pixelWidth,&pixelHeight);
+            double cursorX=0,cursorY=0;glfwGetCursorPos(window.get(),&cursorX,&cursorY);
+            hud.cursor={cursorX*pixelWidth/std::max(1,windowWidth),cursorY*pixelHeight/std::max(1,windowHeight)};
+            const InventoryLayout layout{pixelWidth,pixelHeight};
+            for(std::size_t i=0;i<RecipeCount;++i)
+                if(pressed(GLFW_KEY_1+static_cast<int>(i)) || (clicked && !clickHeld && layout.recipe(i).contains(hud.cursor))) message(session.player.craft(Recipes[i]));
+            mouseWasDown=true; // closing the screen must not also dig
+        }
+        clickHeld=clicked;
+        const bool frozen=hud.paused || hud.inventory;
         if(pressed(GLFW_KEY_F1)) hud.help=!hud.help;
         if(pressed(GLFW_KEY_F3)) hud.debug=!hud.debug;
         if(pressed(GLFW_KEY_V)) {
@@ -259,12 +287,12 @@ int run(const Arguments& args,const char* program) {
             }
             if(pressed(GLFW_KEY_LEFT_BRACKET)) session.player.resizeBrush(-0.4);
             if(pressed(GLFW_KEY_RIGHT_BRACKET)) session.player.resizeBrush(0.4);
-            if(pressed(GLFW_KEY_R)) message(session.player.craftBeacon());
-            if(pressed(GLFW_KEY_G)) message(session.player.craftCharge());
+            if(pressed(GLFW_KEY_R)) message(session.player.craft(Item::Beacon));
+            if(pressed(GLFW_KEY_G)) message(session.player.craft(Item::Charge));
         }
         input.lookX=0;input.lookY=0;input.scroll=0;
         session.world->update(session.player.state().x,session.player.state().z);
-        if(!hud.paused) {
+        if(!frozen) {
             MovementInput movement;
             movement.forward=static_cast<float>(held(GLFW_KEY_W))-static_cast<float>(held(GLFW_KEY_S));
             movement.right=static_cast<float>(held(GLFW_KEY_D))-static_cast<float>(held(GLFW_KEY_A));
@@ -316,6 +344,7 @@ int run(const Arguments& args,const char* program) {
                 if(shaping && tool==Tool::Raise && session.player.amount(Item::Soil)<0.5) message("NO SOIL - DIG FIRST");
                 const auto result=session.player.sculpt(*session.world,mode,hud.target,dt);
                 session.creatures.debris(result);
+                message(session.player.collect(result));
                 if(result.changed && hud.target) {
                     const auto& rgb=info(hud.target->material).color;
                     session.creatures.burst(hud.target->position+hud.target->normal*0.2,glm::vec3(rgb[0],rgb[1],rgb[2])/255.0F,3,3.0);
@@ -325,6 +354,14 @@ int run(const Arguments& args,const char* program) {
             hud.working=(digging || shaping) && hud.target.has_value();
             if(rightPressed && ready && tool==Tool::Beacon) message(session.player.placeBeacon(hud.target));
             if(rightPressed && ready && tool==Tool::Charge) message(session.creatures.throwCharge(session.player));
+            if(rightPressed && ready && tool==Tool::Medkit) message(session.player.useMedkit());
+            const auto find=ready?session.world->find(session.player.feet(),session.player.direction(),2.8):std::nullopt;
+            hud.prompt=find?"E  SEARCH "+propName(find->kind):std::string();
+            if(find && pressed(GLFW_KEY_E)) {
+                const auto result=session.world->take(*find);
+                session.creatures.debris(result);
+                message(session.player.collect(result));
+            }
             if(pressed(GLFW_KEY_F) && slugCooldown<=0 && ready) {
                 message(session.creatures.fireSlug(*session.world,session.player));slugCooldown=0.5;
             }
@@ -342,9 +379,9 @@ int run(const Arguments& args,const char* program) {
         if(width==0||height==0) {glfwWaitEventsTimeout(0.1);previous=glfwGetTime();continue;}
         const bool outside=perspective!=View::FirstPerson && model.has_value();
         if(outside) {
-            const double step=hud.paused?0.0:dt;
+            const double step=frozen?0.0:dt;
             const auto button=[&](int which){return glfwGetMouseButton(window.get(),which)==GLFW_PRESS;};
-            const bool acting=!resumed && (button(GLFW_MOUSE_BUTTON_LEFT) || button(GLFW_MOUSE_BUTTON_RIGHT) || held(GLFW_KEY_F));
+            const bool acting=!frozen && !resumed && (button(GLFW_MOUSE_BUTTON_LEFT) || button(GLFW_MOUSE_BUTTON_RIGHT) || held(GLFW_KEY_F));
             animator.update(session.player,hud.working,acting,step);
             camera.update(*session.world,session.player,animator.engaged(),step,perspective==View::Near?ChaseCamera::Near:ChaseCamera::Far);
             view.camera=camera.position();view.aim=camera.aim();view.visible=!camera.crowded();
@@ -382,8 +419,9 @@ int main(int argc,char** argv) {
                  <<"               [--benchmark-seconds N] [--frames N] [--screenshot FILE.ppm]\n"
                  <<"WASD / mouse: move / look. Space: jump. Shift: sprint.\n"
                  <<"Hold left mouse: dig. Right mouse: use the selected tool (1-4 or wheel):\n"
-                 <<"  raise ground, flatten, place beacon, throw charge. [ and ]: brush size.\n"
+                 <<"  raise ground, flatten, place beacon, throw charge, medkit. [ and ]: brush size.\n"
                  <<"Left mouse also strikes creatures, parries shots, and packs up beacons.\n"
+                 <<"E: search wrecks and machines. Tab: inventory and workbench.\n"
                  <<"F: fire one iron. R: build beacon. G: build charge.\n"
                  <<"V: far, close, or first-person view. C: change character.\n"
                  <<"F1: guide. F3: stats. F5: save. F9: discard unsaved progress and reload.\n"

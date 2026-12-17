@@ -16,7 +16,6 @@ constexpr double FallDamage = 6.0;   // per unit of speed beyond a safe landing
 constexpr double RecoveryDelay = 6.0, RecoveryRate = 3.0;
 constexpr double SculptTick = 0.05;  // terrain changes in steps so meshes can keep up
 constexpr double SculptRate = 7.0;   // density per second in soft ground
-constexpr double CrystalPerCluster = 2.0;
 
 bool finite(glm::dvec3 v) {
     return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
@@ -54,7 +53,11 @@ void Player::step(const World& world, MovementInput input, double dt) {
 
     const bool jumping = input.jump && grounded_;
     const bool sticking = grounded_ && !jumping;
-    if (jumping) velocity_.y = JumpSpeed;
+    const bool boosting = input.jump && !jumpHeld_ && !grounded_ && !boosted_ && amount(Item::Thrusters) >= 1.0;
+    jumpHeld_ = input.jump;
+    if (grounded_) boosted_ = false;
+    if (boosting) boosted_ = true;
+    if (jumping || boosting) velocity_.y = JumpSpeed;
     else if (sticking) velocity_.y = -StickSpeed;
     else velocity_.y = std::max(velocity_.y - Gravity * dt, -50.0);
 
@@ -104,6 +107,7 @@ SculptResult Player::sculpt(World& world, SculptMode mode, const std::optional<R
     brush.center = hit->position;
     brush.radius = brush_;
     brush.rate = SculptRate * pending_;
+    if (mode == SculptMode::Dig) brush.rate *= 1.0 + 0.35 * amount(Item::Drill);
     brush.soil = amount(Item::Soil);
     brush.body = feet();
     pending_ = 0.0;
@@ -120,9 +124,9 @@ SculptResult Player::sculpt(World& world, SculptMode mode, const std::optional<R
     }
     auto result = world.sculpt(brush);
     amount(Item::Soil) = std::clamp(amount(Item::Soil) + result.soil, 0.0, SoilCapacity);
-    amount(Item::Iron) += result.iron;
-    for (const auto& prop : result.fallen) if (prop.kind == PropKind::Crystal) result.crystal += CrystalPerCluster;
-    amount(Item::Crystal) += result.crystal;
+    gain(Item::Iron, result.iron);
+    gain(Item::Crystal, result.crystal);
+    gain(Item::Scrap, result.scrap);
     return result;
 }
 
@@ -130,20 +134,62 @@ void Player::resizeBrush(double change) {
     if (std::isfinite(change)) brush_ = std::clamp(brush_ + change, 1.0, 3.0);
 }
 
-std::string Player::craftBeacon() {
-    if (amount(Item::Iron) < 3.0 || amount(Item::Crystal) < 2.0) return "BEACON NEEDS 3 IRON AND 2 CRYSTAL";
-    amount(Item::Iron) -= 3.0;
-    amount(Item::Crystal) -= 2.0;
-    amount(Item::Beacon) += 1.0;
-    return "BUILT A BEACON";
+double Player::gain(Item item, double wanted) {
+    if (!std::isfinite(wanted) || wanted <= 0.0) return 0.0;
+    const double fits = std::clamp(info(item).limit - amount(item), 0.0, wanted); // never takes away from an overfull stack
+    amount(item) += fits;
+    return fits;
 }
 
-std::string Player::craftCharge() {
-    if (amount(Item::Iron) < 2.0 || amount(Item::Crystal) < 1.0) return "CHARGE NEEDS 2 IRON AND 1 CRYSTAL";
-    amount(Item::Iron) -= 2.0;
-    amount(Item::Crystal) -= 1.0;
-    amount(Item::Charge) += 1.0;
-    return "BUILT A CHARGE";
+bool Player::canCraft(const Recipe& recipe) const {
+    if (amount(recipe.result) + 1.0 > info(recipe.result).limit) return false;
+    return std::all_of(recipe.needs.begin(), recipe.needs.end(), [&](const Ingredient& need) { return amount(need.item) >= need.amount; });
+}
+
+std::string Player::craft(const Recipe& recipe) {
+    if (dead()) return {};
+    const std::string name(info(recipe.result).name);
+    if (amount(recipe.result) + 1.0 > info(recipe.result).limit) return "NO ROOM FOR ANOTHER " + name;
+    if (!canCraft(recipe)) {
+        std::string text = name + " NEEDS";
+        for (const auto& need : recipe.needs) if (need.amount > 0.0)
+            text += (&need == recipe.needs.data() ? " " : ", ") + std::to_string(static_cast<int>(need.amount)) + " " + std::string(info(need.item).name);
+        return text;
+    }
+    for (const auto& need : recipe.needs) amount(need.item) -= need.amount;
+    amount(recipe.result) += 1.0;
+    return "BUILT: " + name;
+}
+
+std::string Player::craft(Item item) {
+    const auto recipe = std::find_if(Recipes.begin(), Recipes.end(), [item](const Recipe& r) { return r.result == item; });
+    return recipe == Recipes.end() ? std::string() : craft(*recipe);
+}
+
+std::string Player::useMedkit() {
+    if (dead()) return {};
+    if (amount(Item::Medkit) < 1.0) return "NO MEDKITS - CRAFT ONE WITH TAB";
+    if (state_.health >= MaxHealth) return "YOU ARE NOT HURT";
+    amount(Item::Medkit) -= 1.0;
+    heal(50.0);
+    return "PATCHED UP";
+}
+
+std::string Player::collect(const SculptResult& result) {
+    Loot total;
+    for (const auto& prop : result.fallen) {
+        const auto found = loot(prop.kind, prop.position);
+        total.crystal += found.crystal;
+        total.scrap += found.scrap;
+        total.electronics += found.electronics;
+    }
+    std::string text;
+    for (const auto& [item, wanted] : {std::pair{Item::Crystal, total.crystal}, std::pair{Item::Scrap, total.scrap}, std::pair{Item::Electronics, total.electronics}}) {
+        if (wanted <= 0.0) continue;
+        const int got = static_cast<int>(gain(item, wanted));
+        text += (text.empty() ? "" : "   ") + (got > 0 ? "+" + std::to_string(got) + " " + std::string(info(item).name) : std::string(info(item).name) + " FULL");
+    }
+    return text;
 }
 
 std::string Player::placeBeacon(const std::optional<RayHit>& hit) {
@@ -182,6 +228,7 @@ void Player::settleBeacons(const World& world, double dt) {
 
 void Player::damage(double amount, glm::dvec3 push) {
     if (dead() || !std::isfinite(amount) || amount <= 0.0 || !finite(push)) return;
+    amount *= 1.0 - 0.15 * this->amount(Item::Plating);
     state_.health = std::max(0.0, state_.health - amount);
     push_ += push;
     hurt_ = 1.0;

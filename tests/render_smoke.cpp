@@ -130,13 +130,22 @@ int main(int argc,char** argv) {
         view.visible=true;renderer.draw(player,width,height,{},hud,&creatures,&view);
         if(renderer.stats().triangles<hidden+BoneCount) throw std::runtime_error("Character was not submitted");
         if(const auto error=glGetError();error!=GL_NO_ERROR) throw std::runtime_error("OpenGL character error: "+std::to_string(error));
+        hud.inventory=true;hud.prompt="E  SEARCH WRECK";
+        for(const auto& size:{glm::ivec2(width,height),glm::ivec2(640,360)}) {
+            const InventoryLayout layout{size.x,size.y};const auto panel=layout.panel();
+            hud.cursor={layout.recipe(0).x+5,layout.recipe(0).y+5};
+            for(const auto& r:{layout.item(0),layout.item(ItemCount-1),layout.recipe(RecipeCount-1)})
+                if(r.x<panel.x||r.y<panel.y||r.x+r.w>panel.x+panel.w||r.y+r.h>panel.y+panel.h-20||panel.x<0||panel.y<0) throw std::runtime_error("Inventory does not fit");
+            renderer.draw(player,size.x,size.y,{},hud,&creatures);
+        }
+        hud.inventory=false;
         Player fallen(state);fallen.damage(1000);
         renderer.draw(fallen,width,height,{},hud,&creatures);
         // Exercise resize, pause UI, and GPU chunk eviction, not just shader compilation.
         hud.paused=true;hud.debug=true;renderer.draw(player,width,height,{1.0F,0,false},hud);
         renderer.sync({},{});renderer.draw(player,width,height,{0.5F,20,false},hud);
-        // Only the distant landscape and the held tool may remain.
-        if(renderer.stats().drawCalls>3) throw std::runtime_error("Evicted meshes still render");
+        // Only the distant landscape, its skyline, and the held tool may remain.
+        if(renderer.stats().drawCalls>4) throw std::runtime_error("Evicted meshes still render");
         if(glGetError()!=GL_NO_ERROR) throw std::runtime_error("OpenGL resize/eviction error");
         std::cout<<"PASS shaders, texture array, meshes, creatures, fog, HUD, death screen, resize and eviction; "
                  <<statistics.drawCalls<<" draws, "<<statistics.triangles<<" triangles, "<<colors.size()<<" scene colors\n";

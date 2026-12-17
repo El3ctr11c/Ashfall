@@ -31,7 +31,7 @@ struct Brush {
 };
 struct SculptResult {
     bool changed = false;
-    double soil{}, iron{}, crystal{}; // volume gained; soil is negative when raising
+    double soil{}, iron{}, crystal{}, scrap{}; // volume gained; soil is negative when raising
     struct Fallen { PropKind kind; glm::dvec3 position; };
     std::vector<Fallen> fallen;
 };
@@ -51,6 +51,10 @@ public:
     [[nodiscard]] double exposure(glm::dvec3 p) const; // 1 under open sky, toward 0 underground
     [[nodiscard]] std::vector<glm::dvec4> obstacles(glm::dvec3 p) const; // nearby prop bases and radii
     SculptResult sculpt(const Brush& brush);
+    struct Find { PropKind kind{}; glm::dvec3 position{}; };
+    // The searchable prop within reach that is closest to where the player faces.
+    [[nodiscard]] std::optional<Find> find(glm::dvec3 feet, glm::dvec3 direction, double reach) const;
+    SculptResult take(const Find& find); // removes the prop for good; it is reported as fallen
     void save(const PlayerState& player);
     [[nodiscard]] std::vector<MeshUpdate> takeMeshUpdates();
     [[nodiscard]] std::vector<ChunkPos> residentChunks() const;
@@ -59,6 +63,8 @@ public:
     [[nodiscard]] const Terrain& terrain() const;
 private:
     struct Impl;
+    struct Change { int x, y, z; Sample sample; };
+    void commit(const std::vector<Change>& changes, glm::ivec3 lo, glm::ivec3 hi, SculptResult& result);
     std::unique_ptr<Impl> impl_;
 };
 [[nodiscard]] std::optional<RayHit> raycast(const World& world, glm::dvec3 origin, glm::dvec3 direction, double reach);

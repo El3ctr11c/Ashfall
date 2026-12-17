@@ -14,10 +14,11 @@ inline constexpr int WorldHeight = 96;
 inline constexpr int WorldLimit = 8'000'000;
 inline constexpr int PaddedWidth = ChunkSize + 2;
 inline constexpr int PaddedHeight = WorldHeight + 2;
-// 1 was the block world; 2 is smooth terrain.
-inline constexpr std::uint32_t GeneratorVersion = 2;
+// 1 was the block world, 2 smooth terrain, and 3 adds ruins and their biomes.
+inline constexpr std::uint32_t GeneratorVersion = 3;
 
-enum class Material : std::uint8_t { Ash, Moss, Sand, Soil, Rock, Iron, Crystal, Bedrock, Count };
+enum class Material : std::uint8_t { Ash, Moss, Sand, Soil, Rock, Iron, Crystal, Bedrock, // saved worlds store these numbers: only append
+                                       Concrete, Brick, Masonry, Pavement, Scorched, Scrap, Count };
 inline constexpr std::size_t MaterialCount = static_cast<std::size_t>(Material::Count);
 struct MaterialInfo {
     std::string_view name;
@@ -27,13 +28,25 @@ struct MaterialInfo {
 extern const std::array<MaterialInfo, MaterialCount> Materials;
 inline const MaterialInfo& info(Material m) { return Materials.at(static_cast<std::size_t>(m)); }
 
-enum class Item : std::uint8_t { Soil, Iron, Crystal, Beacon, Charge, Count };
+// Saves store these numbers: only append.
+enum class Item : std::uint8_t { Soil, Iron, Crystal, Beacon, Charge, Scrap, Electronics, Medkit, Drill, Plating, Thrusters, Count };
 inline constexpr std::size_t ItemCount = static_cast<std::size_t>(Item::Count);
 using Inventory = std::array<double, ItemCount>; // soil and ore are volumes, the rest whole counts
+struct ItemInfo {
+    std::string_view name, note;
+    double limit; // most that can be carried; for upgrades, the highest level
+};
+extern const std::array<ItemInfo, ItemCount> Items;
+inline const ItemInfo& info(Item item) { return Items.at(static_cast<std::size_t>(item)); }
 inline constexpr double SoilCapacity = 500.0;
 
+struct Ingredient { Item item{}; double amount{}; }; // zero amount is unused
+struct Recipe { Item result{}; std::array<Ingredient, 3> needs{}; };
+inline constexpr std::size_t RecipeCount = 6;
+extern const std::array<Recipe, RecipeCount> Recipes;
+
 // The right mouse button uses the selected tool; the left one always digs.
-enum class Tool : std::uint8_t { Raise, Flatten, Beacon, Charge, Count };
+enum class Tool : std::uint8_t { Raise, Flatten, Beacon, Charge, Medkit, Count };
 inline constexpr int ToolCount = static_cast<int>(Tool::Count);
 
 inline int floorDiv(int value, int divisor) {
@@ -103,7 +116,8 @@ struct Mesh {
 };
 
 // Scenery rooted to the ground. A prop exists until the ground it grew from is edited.
-enum class PropKind : std::uint8_t { Tree, Spire, Rock, Crystal };
+enum class PropKind : std::uint8_t { Tree, Spire, Rock, Crystal,
+                                     BurntTree, Stump, Wire, Sandbags, Rubble, ScrapHeap, Machine, Wreck, Lamp };
 struct Prop {
     glm::vec3 position{}; // column-local
     float scale = 1.0F, yaw = 0.0F;
@@ -111,6 +125,11 @@ struct Prop {
     [[nodiscard]] bool standing(const ChunkData& data) const;
 };
 [[nodiscard]] double propRadius(const Prop& prop); // zero does not obstruct movement
+struct Loot { double crystal{}, scrap{}, electronics{}; };
+[[nodiscard]] Loot loot(PropKind kind, glm::dvec3 position); // the same every time for one prop
+[[nodiscard]] inline bool searchable(PropKind kind) {
+    return kind == PropKind::Crystal || kind == PropKind::ScrapHeap || kind == PropKind::Machine || kind == PropKind::Wreck;
+}
 struct MeshUpdate { ChunkPos pos; Mesh mesh; std::vector<Prop> props; };
 
 struct PlayerState {

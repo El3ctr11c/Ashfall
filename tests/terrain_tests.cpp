@@ -107,6 +107,40 @@ void testTerrain() {
     require(caves > 500 && overhangs > 50, "caves and overhangs must exist");
     require(exposed[static_cast<std::size_t>(Material::Rock)] > 0 && exposed[static_cast<std::size_t>(Material::Iron)] > 0, "rock and iron must be exposed somewhere");
     require(trees + crystals > 0, "scenery must exist");
+
+    // Ruins: both new biomes exist, buildings are hollow with loot inside, and columns still agree.
+    const Terrain lost(420);
+    bool city = false, burnt = false;
+    for (int z = -600; z <= 600; z += 25) for (int x = -600; x <= 600; x += 25) {
+        const auto b = lost.biome(x, z);
+        require(b.city >= 0.0 && b.burnt >= 0.0 && b.city + b.burnt <= 1.0001, "biome strengths must stay in range");
+        city |= b.city > 0.95;
+        burnt |= b.burnt > 0.95;
+    }
+    require(city && burnt, "cities and burnt forests must exist");
+    std::size_t buildings = 0, finds = 0;
+    std::array<std::size_t, 5> kinds{};
+    for (const auto& ruin : lost.ruins(-500, -500, 500, 500)) {
+        ++kinds[static_cast<std::size_t>(ruin.kind)];
+        if (ruin.kind != RuinKind::Building || ++buildings > 12) continue;
+        const ChunkPos home{floorDiv(static_cast<int>(ruin.base.x), ChunkSize), floorDiv(static_cast<int>(ruin.base.z), ChunkSize)};
+        const auto data = lost.generate(home), next = lost.generate({home.x + 1, home.z});
+        for (int y = 0; y < WorldHeight; ++y) for (int z = -1; z <= ChunkSize; ++z) require(data.get(ChunkSize, y, z) == next.get(0, y, z), "ruins must join across columns");
+        const int x = static_cast<int>(ruin.base.x) - home.x * ChunkSize, z = static_cast<int>(ruin.base.z) - home.z * ChunkSize, y = static_cast<int>(ruin.base.y);
+        require(data.get(x, y - 4, z).solid() && data.get(x, y, z).solid(), "buildings need a floor and foundation");
+        for (const auto& prop : lost.props(home, data)) finds += searchable(prop.kind);
+    }
+    for (const auto count : kinds) require(count > 0, "every kind of ruin must occur");
+    require(buildings > 20 && finds > 5, "ruins must hold things to find");
+    // Settled squares keep the old landscape, and it blends into the new one.
+    const auto sample = lost.ruins(-500, -500, 500, 500).front();
+    const glm::ivec2 cell(static_cast<int>(std::floor(sample.base.x / Terrain::SettledCell)), static_cast<int>(std::floor(sample.base.z / Terrain::SettledCell)));
+    const Terrain kept(420, {cell});
+    const double midX = (cell.x + 0.5) * Terrain::SettledCell, midZ = (cell.y + 0.5) * Terrain::SettledCell;
+    require(kept.biome(midX, midZ).city == 0.0 && kept.biome(midX, midZ).burnt == 0.0, "settled land has no new biomes");
+    require(kept.ruins(midX - 8, midZ - 8, midX + 8, midZ + 8).empty(), "settled land has no ruins");
+    require(kept.height(midX + 400, midZ + 400) == lost.height(midX + 400, midZ + 400), "land far from settled squares is unaffected");
+
     bool rejected = false;
     try { static_cast<void>(terrain.generate({WorldLimit / ChunkSize, 0})); }
     catch (const std::out_of_range&) { rejected = true; }

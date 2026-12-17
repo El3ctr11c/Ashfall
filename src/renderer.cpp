@@ -139,6 +139,21 @@ void main() {
         albedo *= mix(vec3(0.72, 0.70, 0.84), vec3(1.30, 1.10, 1.02), band);
     } else if (vLayer > 5.5 && vLayer < 6.5) {
         glow = 0.55;
+    } else if (vLayer > 8.5 && vLayer < 10.5) { // brick and masonry courses
+        vec2 course = uv * (vLayer < 9.5 ? vec2(1.25, 2.5) : vec2(0.75, 1.5));
+        course.x += 0.5 * mod(floor(course.y), 2.0);
+        vec2 edge = fract(course);
+        float tone = fract(sin(dot(floor(course), vec2(12.99, 78.23))) * 43758.5);
+        albedo *= edge.x < 0.09 || edge.y < 0.16 ? 0.58 : 0.82 + 0.36 * tone;
+    } else if (vLayer > 7.5 && vLayer < 8.5) { // poured concrete, streaked by weather
+        float streak = fract(sin(floor((vPosition.x + vPosition.z) * 1.5) * 91.7) * 437.5);
+        albedo *= fract(uv.y * 0.25) < 0.035 ? 0.62 : 0.86 + 0.2 * streak;
+    } else if (vLayer > 10.5 && vLayer < 11.5) { // paving slabs
+        vec2 slab = fract(uv * 0.5);
+        albedo *= min(slab.x, slab.y) < 0.06 ? 0.6 : 1.0;
+    } else if (vLayer > 11.5 && vLayer < 12.5) { // embers still smoulder in the burnt ground
+        float ember = fract(sin(dot(floor(uv * 9.0), vec2(27.17, 61.73))) * 24634.6);
+        if (ember > 0.995) { albedo = vec3(1.0, 0.32, 0.08); glow = 0.9; }
     }
     vec3 lit = shadeSurface(albedo, normal, vExposure, vLamp) + albedo * glow;
     color = vec4(applyFog(lit, vRelative, vExposure), 1.0);
@@ -479,6 +494,83 @@ struct ModelBuilder {
             box(tilted({0, 0, 0}, 0.0F, 0.12F), {-0.62F, -0.5F, -0.48F}, {0.62F, 0.50F, 0.48F}, 0.55F, {0.42F, 0.37F, 0.46F});
             box(tilted({0.5F, 0, 0.35F}, 0.8F, -0.1F), {-0.30F, -0.4F, -0.30F}, {0.30F, 0.26F, 0.30F}, 0.5F, {0.36F, 0.32F, 0.41F});
             break;
+        case PropKind::BurntTree: { // a charred, snapped trunk with a few stubs left
+            const glm::vec3 char1{0.17F, 0.14F, 0.15F}, char2{0.25F, 0.20F, 0.20F};
+            const auto trunk = tilted({0, -0.4F, 0}, 0.0F, 0.07F);
+            box(trunk, {-0.26F, 0.0F, -0.26F}, {0.26F, 3.0F, 0.26F}, 0.62F, char1);
+            box(glm::rotate(glm::translate(trunk, glm::vec3(0, 2.9F, 0)), 0.16F, glm::vec3(1, 0, 0)), {-0.16F, 0.0F, -0.16F}, {0.16F, 1.5F, 0.16F}, 0.06F, char2);
+            for (int i = 0; i < 3; ++i) {
+                const float level = static_cast<float>(i);
+                box(tilted({0.0F, 1.5F + level * 0.55F, 0.0F}, level * 2.4F, -1.05F), {-0.08F, 0.0F, -0.08F}, {0.08F, 1.3F - level * 0.3F, 0.08F}, 0.15F, i == 1 ? char2 : char1);
+            }
+            break;
+        }
+        case PropKind::Stump:
+            box(tilted({0, -0.3F, 0}, 0.0F, 0.05F), {-0.36F, 0.0F, -0.36F}, {0.36F, 0.85F, 0.36F}, 0.72F, {0.18F, 0.14F, 0.14F});
+            box(tilted({0.12F, 0.45F, 0.05F}, 0.4F, 0.15F), {-0.12F, 0.0F, -0.10F}, {0.12F, 0.65F, 0.10F}, 0.05F, {0.34F, 0.24F, 0.20F});
+            break;
+        case PropKind::Wire: { // crossed stakes joined by strands
+            const glm::vec3 stake{0.30F, 0.22F, 0.18F}, strand{0.42F, 0.34F, 0.32F};
+            for (const float side : {-1.3F, 1.3F}) for (const float lean : {-0.7F, 0.7F})
+                box(tilted({side, -0.1F, lean * -0.55F}, 1.5708F, lean), {-0.045F, 0.0F, -0.045F}, {0.045F, 1.35F, 0.045F}, 0.8F, stake);
+            for (int i = 0; i < 5; ++i) {
+                const float level = static_cast<float>(i);
+                const auto line = glm::rotate(tilted({0, 0.25F + level * 0.17F, std::sin(level * 2.1F) * 0.25F}, 0.10F * (level - 2.0F), 0.06F * (level - 2.0F)), level, glm::vec3(1, 0, 0));
+                box(line, {-1.45F, -0.015F, -0.015F}, {1.45F, 0.015F, 0.015F}, 1.0F, strand);
+                box(line, {-0.7F, -0.07F, -0.02F}, {-0.66F, 0.07F, 0.02F}, 1.0F, strand);
+                box(line, {0.5F, -0.07F, -0.02F}, {0.54F, 0.07F, 0.02F}, 1.0F, strand);
+            }
+            break;
+        }
+        case PropKind::Sandbags:
+            for (int row = 0; row < 3; ++row) for (int i = 0; i < 3 - row % 2; ++i) {
+                const float across = static_cast<float>(i) * 0.72F - 0.72F + static_cast<float>(row % 2) * 0.36F, up = static_cast<float>(row) * 0.25F;
+                box(tilted({across, up - 0.05F, 0}, 0.08F * static_cast<float>((i * 7 + row * 3) % 5 - 2), 0.0F), {-0.35F, 0.0F, -0.22F}, {0.35F, 0.26F, 0.22F}, 0.82F,
+                    glm::vec3(0.52F, 0.43F, 0.31F) * (0.85F + 0.1F * static_cast<float>((i + row) % 3)));
+            }
+            break;
+        case PropKind::Rubble:
+            for (int i = 0; i < 8; ++i) { // loose bricks and broken stone
+                const float turn = static_cast<float>(i) * 2.4F, reach = 0.25F + static_cast<float>(i * 5 % 8) * 0.14F, size = 0.15F + static_cast<float>(i * 3 % 4) * 0.06F;
+                box(tilted({std::cos(turn) * reach, -0.06F, std::sin(turn) * reach}, turn * 1.7F, 0.12F * static_cast<float>(i % 3 - 1)), {-size * 1.5F, 0.0F, -size}, {size * 1.5F, size * 1.2F, size}, 0.9F,
+                    i % 3 == 0 ? glm::vec3(0.50F, 0.47F, 0.45F) : glm::vec3(0.56F, 0.28F, 0.22F) * (0.8F + 0.1F * static_cast<float>(i % 4)));
+            }
+            break;
+        case PropKind::ScrapHeap: {
+            const glm::vec3 rust{0.60F, 0.30F, 0.17F}, steel{0.46F, 0.47F, 0.51F};
+            for (int i = 0; i < 6; ++i) {
+                const float turn = static_cast<float>(i) * 1.9F;
+                box(tilted({std::cos(turn) * 0.32F, 0.0F, std::sin(turn) * 0.32F}, turn, 0.25F + 0.16F * static_cast<float>(i % 4)), {-0.42F, 0.0F, -0.24F}, {0.42F, 0.07F + 0.05F * static_cast<float>(i % 3), 0.24F}, 0.9F,
+                    i % 2 == 0 ? rust : steel);
+            }
+            box(tilted({0.1F, 0.0F, 0.0F}, 0.7F, -0.5F), {-0.05F, 0.0F, -0.05F}, {0.05F, 1.15F, 0.05F}, 1.0F, rust * 0.8F);
+            break;
+        }
+        case PropKind::Machine: { // a tilted cabinet, one light still blinking on reserve power
+            const auto body = tilted({0, -0.12F, 0}, 0.0F, 0.13F);
+            box(body, {-0.36F, 0.0F, -0.42F}, {0.36F, 1.65F, 0.42F}, 0.96F, {0.30F, 0.33F, 0.36F});
+            box(body, {0.34F, 1.02F, -0.32F}, {0.39F, 1.48F, 0.32F}, 1.0F, {0.07F, 0.10F, 0.11F});
+            for (int i = 0; i < 3; ++i) box(body, {0.34F, 0.28F + 0.2F * static_cast<float>(i), -0.30F}, {0.40F, 0.40F + 0.2F * static_cast<float>(i), 0.20F}, 1.0F, {0.44F, 0.46F, 0.48F});
+            box(body, {0.38F, 1.30F, -0.22F}, {0.42F, 1.38F, -0.08F}, 1.0F, {0.30F, 1.0F, 0.55F}, true);
+            box(body, {0.38F, 1.12F, -0.22F}, {0.42F, 1.17F, 0.16F}, 1.0F, {1.0F, 0.55F, 0.12F}, true);
+            break;
+        }
+        case PropKind::Wreck: { // a burnt-out car on its rims
+            const glm::vec3 paint{0.46F, 0.25F, 0.17F}, dark{0.13F, 0.11F, 0.12F};
+            const auto body = tilted({0, 0.12F, 0}, 0.0F, 0.05F);
+            box(body, {-1.75F, 0.12F, -0.74F}, {1.75F, 0.62F, 0.74F}, 0.95F, paint);
+            box(body, {-0.95F, 0.62F, -0.66F}, {0.75F, 1.12F, 0.66F}, 0.74F, dark);
+            box(body, {-0.80F, 1.08F, -0.52F}, {0.58F, 1.18F, 0.52F}, 0.95F, paint * 0.8F);
+            for (const float end : {-1.1F, 1.1F}) for (const float side : {-0.72F, 0.72F})
+                box(body, {end - 0.28F, -0.16F, side - 0.10F}, {end + 0.28F, 0.36F, side + 0.10F}, 0.9F, dark);
+            break;
+        }
+        case PropKind::Lamp: {
+            const auto pole = tilted({0, -0.3F, 0}, 0.0F, 0.11F);
+            box(pole, {-0.07F, 0.0F, -0.07F}, {0.07F, 3.9F, 0.07F}, 0.75F, {0.27F, 0.25F, 0.28F});
+            box(glm::rotate(glm::translate(pole, glm::vec3(0, 3.85F, 0)), -1.9F, glm::vec3(0, 0, 1)), {-0.05F, 0.0F, -0.05F}, {0.05F, 1.1F, 0.05F}, 0.9F, {0.27F, 0.25F, 0.28F});
+            break;
+        }
         case PropKind::Crystal:
             for (int i = 0; i < 5; ++i) {
                 const float turn = static_cast<float>(i) * 1.2566F, tall = i == 0 ? 1.5F : 0.65F + static_cast<float>(i % 3) * 0.22F;
@@ -552,6 +644,14 @@ struct ModelBuilder {
         }
     }
 };
+// Eight by eight item icons; the first bit is the left pixel.
+constexpr std::array<std::array<std::uint8_t, 8>, ItemCount> Icons = {{
+    {0x00,0x18,0x3C,0x7E,0x7E,0xFF,0xFF,0x00}, {0x00,0x3C,0x7E,0xFF,0xDF,0xFB,0x7E,0x3C}, {0x10,0x38,0x38,0x7C,0x7E,0x3E,0x3C,0x18},
+    {0x3C,0x3C,0x18,0x18,0x18,0x18,0x3C,0x7E}, {0x06,0x08,0x3C,0x7E,0x7E,0x7E,0x7E,0x3C}, {0x60,0xF8,0xFE,0x7F,0x3E,0x7F,0xEE,0x44},
+    {0x5A,0xFF,0x7E,0xE7,0xE7,0x7E,0xFF,0x5A}, {0x3C,0x3C,0xFF,0xFF,0xFF,0xFF,0x3C,0x3C}, {0xF0,0xFC,0xFE,0xFF,0xFE,0xFC,0xF0,0x00},
+    {0x66,0xFF,0xFF,0xFF,0x7E,0x7E,0x3C,0x18}, {0x7E,0x7E,0x3C,0x7E,0x00,0x24,0x66,0x24}}};
+constexpr std::array<glm::vec3, ItemCount> IconColors = {{{0.62F,0.34F,0.22F}, {0.90F,0.46F,0.20F}, {0.36F,0.88F,0.94F}, {0.55F,0.95F,0.95F}, {0.95F,0.25F,0.14F},
+    {0.66F,0.50F,0.42F}, {0.35F,0.85F,0.45F}, {0.95F,0.92F,0.90F}, {0.80F,0.74F,0.30F}, {0.60F,0.64F,0.74F}, {0.95F,0.55F,0.18F}}};
 struct UiVertexData { float x, y, r, g, b, a; };
 constexpr glm::vec4 Ink{0.96F, 0.95F, 0.93F, 1.0F};
 constexpr glm::vec4 Muted{0.62F, 0.57F, 0.57F, 1.0F};
@@ -594,6 +694,9 @@ struct Renderer::Impl {
     Terrain terrain;
     GLuint farVao{}, farVbo{}, farEbo{};
     GLsizei farCount = 0;
+    std::vector<Ruin> farRuins;
+    GLuint skylineVao{}, skylineVbo{};
+    GLsizei skylineCount = 0;
     ChunkPos farCenter{};
     bool farBuilt = false, farHoles = true; // holes: which columns are resident has changed
 
@@ -605,6 +708,7 @@ struct Renderer::Impl {
         glDeleteProgram(characterProgram); glDeleteVertexArrays(1,&characterVao); glDeleteTextures(1,&characterSkin);
         glDeleteBuffers(1,&characterVbo); glDeleteBuffers(1,&characterEbo);
         glDeleteProgram(skyProgram); glDeleteProgram(postProgram); glDeleteVertexArrays(1,&screenVao);
+        glDeleteBuffers(1,&skylineVbo); glDeleteVertexArrays(1,&skylineVao);
         glDeleteBuffers(1,&farVbo); glDeleteBuffers(1,&farEbo); glDeleteVertexArrays(1,&farVao);
         glDeleteTextures(1,&tiles); glDeleteTextures(1,&colorTexture);
         glDeleteRenderbuffers(1,&depthBuffer); glDeleteFramebuffers(1,&framebuffer);
@@ -664,6 +768,8 @@ struct Renderer::Impl {
         glGenVertexArrays(1,&modelVao); glGenBuffers(1,&modelVbo);
         glBindVertexArray(modelVao); glBindBuffer(GL_ARRAY_BUFFER,modelVbo);
         modelLayout();
+        glGenVertexArrays(1,&skylineVao); glGenBuffers(1,&skylineVbo);
+        glBindVertexArray(skylineVao); glBindBuffer(GL_ARRAY_BUFFER,skylineVbo); modelLayout();
         glGenVertexArrays(1,&farVao); glGenBuffers(1,&farVbo); glGenBuffers(1,&farEbo);
         glBindVertexArray(farVao); glBindBuffer(GL_ARRAY_BUFFER,farVbo); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,farEbo);
         glEnableVertexAttribArray(0); glEnableVertexAttribArray(1);
@@ -734,6 +840,7 @@ struct Renderer::Impl {
         if (moved) {
             farCenter = center;
             farBuilt = true;
+            farRuins = terrain.ruins((center.x - FarReach) * ChunkSize, (center.z - FarReach) * ChunkSize, (center.x + FarReach) * ChunkSize, (center.z + FarReach) * ChunkSize);
             const double baseX = (center.x - FarReach) * ChunkSize, baseZ = (center.z - FarReach) * ChunkSize;
             std::vector<double> heights(static_cast<std::size_t>(FarSide * FarSide));
             for (int j = 0; j < FarSide; ++j) for (int i = 0; i < FarSide; ++i) {
@@ -757,6 +864,7 @@ struct Renderer::Impl {
             glBindBuffer(GL_ARRAY_BUFFER,farVbo); fill(GL_ARRAY_BUFFER, vertices, GL_STATIC_DRAW);
         }
         farHoles = false;
+        updateSkyline();
         std::vector<std::uint32_t> indices;
         indices.reserve(60'000);
         constexpr int Per = ChunkSize / FarStep;
@@ -782,6 +890,32 @@ struct Renderer::Impl {
         }
         farCount = static_cast<GLsizei>(indices.size());
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,farEbo); fill(GL_ELEMENT_ARRAY_BUFFER, indices, GL_DYNAMIC_DRAW);
+    }
+    // Plain silhouettes stand in for tall ruins until their columns stream in.
+    void updateSkyline() {
+        std::vector<ModelVertex> vertices;
+        ModelBuilder builder{vertices};
+        const glm::dvec3 origin((farCenter.x - FarReach) * ChunkSize, 0, (farCenter.z - FarReach) * ChunkSize);
+        for (const auto& ruin : farRuins) {
+            if (ruin.kind == RuinKind::Mound || ruin.kind == RuinKind::Bunker) continue;
+            const ChunkPos column{floorDiv(static_cast<int>(std::floor(ruin.base.x)), ChunkSize), floorDiv(static_cast<int>(std::floor(ruin.base.z)), ChunkSize)};
+            if (meshes.contains(column)) continue;
+            const auto& rgb = info(ruin.wall).color;
+            const glm::vec3 color = glm::vec3(rgb[0], rgb[1], rgb[2]) / 255.0F * 0.85F;
+            const auto at = glm::translate(glm::mat4(1.0F), glm::vec3(ruin.base - origin));
+            const float x = static_cast<float>(ruin.half.x), z = static_cast<float>(ruin.half.y), tall = static_cast<float>(ruin.height);
+            if (ruin.kind == RuinKind::Columns) {
+                for (const float i : {-5.0F, 0.0F, 5.0F}) builder.box(at, {i - 0.8F, -4, i * 0.6F - 0.8F}, {i + 0.8F, tall * (0.5F + 0.06F * i), i * 0.6F + 0.8F}, 0.9F, color);
+            } else if (ruin.kind == RuinKind::Tower) {
+                builder.box(at, {-x * 0.9F, -6, -x * 0.9F}, {x * 0.9F, tall * 0.8F, x * 0.9F}, 0.92F, color);
+            } else { // two uneven halves read as a broken building
+                const bool split = ruin.roll & 1U;
+                builder.box(at, {-x, -6, -z}, {split ? 0.0F : x, tall * 0.85F, split ? z : 0.0F}, 1.0F, color);
+                builder.box(at, {split ? 0.0F : -x, -6, split ? -z : 0.0F}, {x, tall * 0.5F, z}, 1.0F, color * 0.9F);
+            }
+        }
+        skylineCount = static_cast<GLsizei>(vertices.size());
+        glBindBuffer(GL_ARRAY_BUFFER,skylineVbo); fill(GL_ARRAY_BUFFER, vertices, GL_DYNAMIC_DRAW);
     }
     void buildModels(const Creatures* scene,const Player& player,glm::dvec3 origin) {
         models.clear();
@@ -844,6 +978,57 @@ struct Renderer::Impl {
         glEnable(GL_CULL_FACE);
         ++statistics.drawCalls; statistics.triangles+=static_cast<std::size_t>(characterCount)/3;
     }
+    void icon(float x,float y,float size,Item item,float light) {
+        const auto& rows=Icons[static_cast<std::size_t>(item)];
+        const auto lit=[&](int column,int row) { return column>=0 && row>=0 && column<8 && row<8 && (rows[static_cast<std::size_t>(row)]>>(7-column)&1U); };
+        for(int row=0;row<8;++row) for(int column=0;column<8;++column) if(lit(column,row)) {
+            // Lit from the upper left, shaded on the lower right rim.
+            const float shade=!lit(column,row-1)||!lit(column-1,row)?1.0F:(!lit(column,row+1)||!lit(column+1,row)?0.55F:0.78F);
+            rect(x+static_cast<float>(column)*size,y+static_cast<float>(row)*size,size,size,glm::vec4(IconColors[static_cast<std::size_t>(item)]*shade*light,1));
+        }
+    }
+    void inventory(const Player& player,InventoryLayout layout,glm::vec2 cursor) {
+        const auto panel=layout.panel();
+        rect(0,0,static_cast<float>(layout.width),static_cast<float>(layout.height),{0.03F,0.0F,0.005F,0.55F});
+        rect(panel.x,panel.y,panel.w,panel.h,{0.035F,0.022F,0.03F,0.95F}); rect(panel.x,panel.y,panel.w,3,Accent);
+        text(panel.x+12,panel.y+16,"CARRIED",2,Ink); text(panel.x+312,panel.y+16,"WORKBENCH",2,Ink);
+        text(panel.x+panel.w-108,panel.y+20,"TAB / ESC CLOSE",1,Muted);
+        std::string note="CLICK OR PRESS 1-6 TO BUILD";
+        const auto count=[](double v) { return std::to_string(static_cast<int>(v+1.0e-6)); };
+        for(std::size_t i=0;i<ItemCount;++i) {
+            const auto card=layout.item(i);
+            const auto item=static_cast<Item>(i);
+            const double have=player.amount(item);
+            const bool owned=have>=1.0, hover=card.contains(cursor);
+            rect(card.x,card.y,card.w,card.h,hover?glm::vec4(0.20F,0.07F,0.07F,1):glm::vec4(0.09F,0.07F,0.08F,1));
+            icon(card.x+8,card.y+8,4,item,owned?1.0F:0.32F);
+            const std::string amount=count(have), limit="/"+count(info(item).limit);
+            text(card.x+card.w-6-static_cast<float>(amount.size())*12,card.y+10,amount,2,owned?Ink:Muted);
+            text(card.x+card.w-6-static_cast<float>(limit.size())*6,card.y+30,limit,1,Muted);
+            text(card.x+8,card.y+48,info(item).name,1,owned?Ink:Muted);
+            rect(card.x,card.y+card.h-2,card.w*static_cast<float>(std::clamp(have/info(item).limit,0.0,1.0)),2,Accent);
+            if(hover) note=std::string(info(item).name)+": "+std::string(info(item).note);
+        }
+        for(std::size_t i=0;i<RecipeCount;++i) {
+            const auto row=layout.recipe(i);
+            const auto& recipe=Recipes[i];
+            const bool ready=player.canCraft(recipe), hover=row.contains(cursor), full=player.amount(recipe.result)+1.0>info(recipe.result).limit;
+            rect(row.x,row.y,row.w,row.h,hover?glm::vec4(0.24F,0.07F,0.06F,1):glm::vec4(0.09F,0.07F,0.08F,1));
+            if(ready) rect(row.x,row.y,3,row.h,Accent);
+            text(row.x+9,row.y+17,std::to_string(i+1),1,Muted);
+            icon(row.x+22,row.y+8,3,recipe.result,ready?1.0F:0.45F);
+            text(row.x+56,row.y+7,info(recipe.result).name,1.5F,ready?Ink:Muted);
+            float x=row.x+56;
+            if(full) text(x,row.y+26,"MAXIMUM REACHED",1,Muted);
+            else for(const auto& need:recipe.needs) if(need.amount>0.0) {
+                const std::string part=count(need.amount)+" "+std::string(info(need.item).name);
+                text(x,row.y+26,part,1,player.amount(need.item)>=need.amount?Ink:Accent);
+                x+=static_cast<float>(part.size())*6+10;
+            }
+            if(hover) note=std::string(info(recipe.result).name)+": "+std::string(info(recipe.result).note);
+        }
+        text(panel.x+12,panel.y+panel.h-24,note,1.5F,Muted);
+    }
     void hud(const Player& player,int width,int height,const HudState& state,glm::vec2 cross) {
         ui.clear();
         // One UI unit is one window pixel: fractional scaling drops bitmap font rows.
@@ -859,11 +1044,11 @@ struct Renderer::Impl {
             text(34,120,"FIELD GUIDE",2,Accent);
             text(34,147,"WASD MOVE  /  MOUSE LOOK",1.5F);
             text(34,165,"SPACE JUMP  /  SHIFT SPRINT",1.5F);
-            text(34,183,"LMB DIG  /  RMB USE TOOL",1.5F);
-            text(34,201,"LMB STRIKE  /  PARRY SHOTS",1.5F);
+            text(34,183,"LMB DIG, HIT  /  RMB TOOL",1.5F);
+            text(34,201,"E SEARCH  /  TAB INVENTORY",1.5F);
             text(34,219,"F FIRE IRON  /  [ ] BRUSH",1.5F);
             text(34,237,"V VIEW  /  C CHARACTER",1.5F);
-            text(34,255,"1-4 TOOL  /  F1 HIDE GUIDE",1.5F);
+            text(34,255,"1-5 TOOL  /  F1 HIDE GUIDE",1.5F);
         }
         if(state.debug) {
             rect(20,state.help?302:106,370,103,Panel);
@@ -877,7 +1062,7 @@ struct Renderer::Impl {
             std::snprintf(buffer,sizeof(buffer),"GEN %.2F MS  MESH %.2F MS",state.world.lastGenerationMs,state.world.lastMeshMs);
             text(32,y+60,buffer,1.5F);
         }
-        static constexpr std::array<std::string_view, ToolCount> Tools = {"RAISE", "FLATTEN", "BEACON", "CHARGE"};
+        static constexpr std::array<std::string_view, ToolCount> Tools = {"RAISE", "FLATTEN", "BEACON", "CHARGE", "MEDKIT"};
         const float slot=118,gap=5,total=ToolCount*slot+(ToolCount-1)*gap,left=(w-total)/2,top=h-67;
         rect(left-10,top-8,total+20,56,Panel);
         const auto gauge=[&](float y,double value,double most,glm::vec4 color,const std::string& label) {
@@ -890,7 +1075,7 @@ struct Renderer::Impl {
         const double health=player.state().health;
         gauge(top-52,player.amount(Item::Soil),SoilCapacity,{0.46F,0.25F,0.17F,1},"SOIL "+stored(player.amount(Item::Soil)));
         gauge(top-30,health,Player::MaxHealth,health>30?glm::vec4(0.78F,0.06F,0.05F,1):Accent,"HP "+whole(health));
-        const std::string ore="IRON "+stored(player.amount(Item::Iron))+"   CRYSTAL "+stored(player.amount(Item::Crystal));
+        const std::string ore="IRON "+stored(player.amount(Item::Iron))+" CRYSTAL "+stored(player.amount(Item::Crystal))+" SCRAP "+stored(player.amount(Item::Scrap))+" PARTS "+stored(player.amount(Item::Electronics));
         text(left+total+2-static_cast<float>(ore.size())*12,top-49,ore,2,Ink);
         for(int i=0;i<ToolCount;++i) {
             const float x=left+i*(slot+gap);
@@ -899,18 +1084,22 @@ struct Renderer::Impl {
             if(selected) { rect(x,top+37,slot,3,Accent); rect(x,top,slot,2,Accent); }
             text(x+6,top+6,std::to_string(i+1),1,Muted);
             const auto tool=static_cast<Tool>(i);
-            const bool counted=tool==Tool::Beacon||tool==Tool::Charge;
+            const bool counted=tool==Tool::Beacon||tool==Tool::Charge||tool==Tool::Medkit;
             centered(x+slot/2,top+(counted?9:14),Tools[static_cast<std::size_t>(i)],2,selected?Ink:Muted);
             if(counted) {
-                const double count=player.amount(tool==Tool::Beacon?Item::Beacon:Item::Charge);
+                const double count=player.amount(tool==Tool::Beacon?Item::Beacon:tool==Tool::Charge?Item::Charge:Item::Medkit);
                 centered(x+slot/2,top+26,"X"+stored(count),1,count>=1?Ink:Muted);
             }
         }
         const float hintY=w>=1190?h-22:h-136; // clear of the hotbar in narrow windows
-        text(20,hintY,"R  BEACON: 3 IRON 2 CRYSTAL    G  CHARGE: 2 IRON 1 CRYSTAL",1,Ink);
+        text(20,hintY,"TAB INVENTORY  /  E SEARCH  /  R BEACON  /  G CHARGE",1,Ink);
         const std::string right="F5 SAVE  /  F9 RELOAD  /  ESC PAUSE";
         text(w-static_cast<float>(right.size())*6-20,hintY,right,1,Ink);
-        if(!state.paused && !player.dead()) {
+        if(!state.paused && !state.inventory && !player.dead()) {
+            if(!state.prompt.empty()) {
+                const float length=static_cast<float>(state.prompt.size())*9+20;
+                rect((w-length)/2,h-212,length,26,Panel); centered(w/2,h-204,state.prompt,1.5F);
+            }
             rect(cross.x-6,cross.y,4,1,Ink); rect(cross.x+3,cross.y,4,1,Ink);
             rect(cross.x,cross.y-6,1,4,Ink); rect(cross.x,cross.y+3,1,4,Ink);
             if(!state.enemy.empty()) {
@@ -925,6 +1114,7 @@ struct Renderer::Impl {
             rect((w-length)/2-12,h-176,length+24,29,Panel);
             centered(w/2,h-167,state.message,1.5F,Accent);
         }
+        if(state.inventory && !state.paused) inventory(player,{width,height},state.cursor);
         if(player.hurtFlash()>0) rect(0,0,w,h,glm::vec4(0.75F,0.0F,0.0F,0.38F*player.hurtFlash()));
         if(player.dead() && !state.paused) {
             rect(0,0,w,h,glm::vec4(0.16F,0.0F,0.0F,0.72F));
@@ -1045,6 +1235,12 @@ void Renderer::draw(const Player& player,int width,int height,const RenderStyle&
         glUniform3fv(r.modelLocations.offset,1,glm::value_ptr(offset)); glBindVertexArray(draw.mesh->propVao);
         glDrawArrays(GL_TRIANGLES,0,draw.mesh->propCount);
         ++r.statistics.drawCalls; r.statistics.triangles+=static_cast<std::size_t>(draw.mesh->propCount)/3;
+    }
+    if(r.skylineCount>0) {
+        const glm::vec3 offset=glm::vec3(glm::dvec3((r.farCenter.x-Impl::FarReach)*ChunkSize,0,(r.farCenter.z-Impl::FarReach)*ChunkSize)-worldOrigin);
+        glUniform3fv(r.modelLocations.offset,1,glm::value_ptr(offset)); glBindVertexArray(r.skylineVao);
+        glDrawArrays(GL_TRIANGLES,0,r.skylineCount);
+        ++r.statistics.drawCalls; r.statistics.triangles+=static_cast<std::size_t>(r.skylineCount)/3;
     }
     r.buildModels(creatures,player,worldOrigin);
     const bool shown=character && character->visible && r.characterCount>0;

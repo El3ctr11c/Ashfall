@@ -21,6 +21,8 @@ There is no Vulkan backend. The client requests an OpenGL 3.3 core context, then
 | --- | --- |
 | `include/ashfall/types.hpp` | Materials, items, terrain samples, columns, mesh format, props, persisted player state |
 | `src/terrain.cpp` | Deterministic landscape, caves, ore, and scenery |
+| `src/ruins.cpp`, `src/noise.hpp` | Placement and shapes of ruins; generator noise |
+| `src/items.cpp` | Item limits, recipes, loot |
 | `src/mesh.cpp` | Smooth surface extraction (naive surface nets) and cave darkness |
 | `src/world.cpp` | Streaming, sculpting, edit tracking, field sampling, ray casts, capsule collision |
 | `src/persistence.cpp` | SQLite schema, validation, changed columns, atomic checkpoints |
@@ -49,6 +51,10 @@ A column is 16 × 96 × 16 samples plus a one-sample halo, 63 KB in total. The h
 
 **Scenery.** Trees, spires, rocks, and crystals are derived from the seed. A prop exists until any sample around its base has been edited, so removing one needs no separate record, and refilling the hole does not bring it back.
 
+**Ruins.** Buildings, towers, columns, mounds, and bunkers are written into the same density field, so collision, digging, explosions, meshing, and saving need no special cases. `Terrain::ruins` lists every ruin that reaches an area, and `Ruin::shape` describes one as distances. Walls sit on whole coordinates and are 1.4 units thick, the thinnest shape one sample can hold. Two biome strengths, city and burnt, blend the ground height.
+
+**Searching.** Taking a prop marks the sample beneath it as edited without changing its density. That is the same rule that removes a prop when its ground is dug, so it needs no extra save data.
+
 **Known limits.** Unsupported ground does not fall. Thin terrain features near caves can leave small floating fragments. Details smaller than about one unit cannot be represented.
 
 Horizontal coordinates are bounded to ±8,000,000. Positions and collision use double precision; the renderer subtracts an origin near the camera before converting to floats.
@@ -63,7 +69,7 @@ Each column has a revision and each job a ticket. Generated data that misses a n
 
 The scene renders below window resolution and is then upscaled, graded, and reduced to a few dithered colors; see [ART_DIRECTION.md](ART_DIRECTION.md). Facet normals come from screen derivatives, so vertices are shared. Light is a sun-following key light scaled by cave darkness, plus up to four beacons and the player's work light, evaluated per vertex. There are no shadow maps.
 
-Beyond the streamed columns, a mesh with one height every eight units covers 20 columns in each direction. It leaves out columns that have detailed terrain and uses skirts to hide the seams. It shows natural ground only: edits are not visible from beyond the streaming radius.
+Beyond the streamed columns, a mesh with one height every eight units covers 20 columns in each direction. It leaves out columns that have detailed terrain and uses skirts to hide the seams. It shows natural ground only: edits are not visible from beyond the streaming radius. Plain boxes stand in for distant ruins.
 
 ## Player characters
 
@@ -83,7 +89,9 @@ Tools reach seven units. Crafting checks all ingredients before taking any. Thes
 
 SQLite stores versions, the seed, the player, inventory, beacons, and one binary record per edited column holding four bytes per changed sample. Untouched terrain is regenerated. Terrain, player, and inventory commit in one transaction, using write-ahead logging and `synchronous=FULL`. A damaged or unknown record is reported, never reinterpreted.
 
-Schema 3 with generator 2 is the first smooth-terrain format. Block worlds (schemas 1 and 2) are refused before anything is written, because a block world has no faithful smooth equivalent. Any later change to generated terrain must bump `GeneratorVersion` and provide a migration.
+Schema 4 with generator 3 adds ruins and items. Opening a schema 3 world first writes a `.v3-backup` copy. It then lists every 32-unit square holding edits, a beacon, or the player in the `settled` table. `Terrain` leaves those squares unchanged and fades the new biomes in between 12 and 60 units away from them, so old digging never ends up inside a new hill or wall. Item and material numbers are stored in saves, so both lists may only be appended to.
+
+Schema 3 with generator 2 was the first smooth-terrain format. Block worlds (schemas 1 and 2) are refused before anything is written, because a block world has no faithful smooth equivalent. Any later change to generated terrain must bump `GeneratorVersion` and provide a migration.
 
 Saves and column reads run on the main thread. Measure them before worlds with very large edits become common.
 
@@ -93,7 +101,7 @@ Saves and column reads run on the main thread. Measure them before worlds with v
 
 Initial profiling budgets are provisional: approximately 1 ms for input/local simulation, 3 ms for render preparation and submission, and 2 ms for accepting streamed meshes. A GPU scene cost below approximately 10 ms leaves some headroom for UI, presentation, and workload variation. CPU and GPU work can overlap, so these are diagnostic thresholds rather than additive guarantees. Save latency must be measured separately and then reduced if it interrupts play.
 
-On an Intel HD 3000, off-screen 1280 × 720 frames at 0.5 render scale took about 5–7 ms with 80,000–120,000 triangles. Generating a column takes about 1.7 ms and meshing it about 0.5 ms on a worker; a held digging tool costs about 0.1 ms per update.
+On an Intel HD 3000, off-screen 1280 × 720 frames at 0.5 render scale took about 5–7 ms with 80,000–120,000 triangles. Generating a column takes about 2 ms and meshing it about 0.5 ms on a worker; a held digging tool costs about 0.1 ms per update.
 
 Use the built-in frame-time statistics and rendered benchmark for GPU-facing changes, and `ashfall_bench` for generation or meshing changes. Record the renderer/driver, resolution, render scale, view radius, world seed, build type, and warmup. Inspect p95 frame time while moving and editing; a high stationary mean FPS can hide loading stalls. The main known growth risks are synchronous saves, whole-column rebuilding, pathological exposed-face counts, excessive mesh uploads, and increasing draw count with view radius.
 

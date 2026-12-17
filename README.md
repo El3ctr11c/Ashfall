@@ -26,14 +26,37 @@ It finds `config/t420.cfg` and the character models from any folder, but `saves/
 | Left mouse (hold) | Dig, or strike a creature in reach |
 | Left mouse (click) | Parry a close fireball, or pack up a beacon |
 | Right mouse | Use the selected tool |
-| 1–4, wheel | Raise ground, flatten, place beacon, throw charge |
+| 1–5, wheel | Raise ground, flatten, place beacon, throw charge, use medkit |
+| E | Search a wreck, scrap heap, machine, or crystal |
+| Tab or I | Inventory and workbench; click or press 1–6 to build |
 | [ and ] | Brush size |
 | F | Fire one iron as a long-range shot |
-| R / G | Build a beacon (3 iron, 2 crystal) / a charge (2 iron, 1 crystal) |
+| R / G | Quickly build a beacon / a charge |
 | V / C | Cycle far, close, and first-person view / change character |
 | F1 / F3 | Toggle guide / performance details |
 | F5 / F9 | Save / reload the last save |
 | Esc, then Q | Pause, then save and quit |
+
+## The world
+
+People lived here once. What is left of them:
+
+- **Ruined cities:** streets of broken buildings, towers, rubble, and burnt-out cars. Buildings have floors and ramps inside.
+- **Burnt forests:** charred trees, shell craters, winding trenches with sandbags and wire, and concrete bunkers.
+- **Lone ruins:** stone towers and broken colonnades scattered through the wilderness.
+
+Everything that is part of a ruin can be dug through or blown up.
+
+| Build | Cost | Effect |
+| --- | --- | --- |
+| Beacon | 3 iron, 2 crystal | Light and respawn point |
+| Charge | 2 iron, 1 crystal | Thrown explosive |
+| Medkit | 2 scrap, 1 crystal | Restores 50 health |
+| Drill motor (3 levels) | 6 scrap, 3 electronics, 2 iron | Digs 35% faster per level |
+| Armor plate (3 levels) | 10 scrap, 4 iron | Blocks 15% of damage per level |
+| Thrusters | 8 scrap, 6 electronics, 3 crystal | Jump again in midair |
+
+Scrap comes from wrecks, scrap heaps, and rusted rubble. Electronics come mostly from machines inside ruins.
 
 ## Survival
 
@@ -63,7 +86,7 @@ The mouse orbits the camera, so you can look at your character from any side. Th
 
 Settings are in `config/t420.cfg`. Useful ones: `creatures = false` for peaceful digging, `render_scale`, `color_levels`, and `dither` for the retro look, and `view_radius` for distance. `./build/ashfall --help` lists the command-line options.
 
-Worlds are saved to `saves/frontier.sqlite3`. Worlds from the earlier block-based version cannot be opened; the game refuses them without changing the file.
+Worlds are saved to `saves/frontier.sqlite3`. Worlds from before the ruins were added are upgraded when opened: land you had already dug in stays as it was, ruins appear around it, and the original is kept beside the save as `.v3-backup`. Worlds from the earlier block-based version cannot be opened; the game refuses them without changing the file.
 
 ## Tests
 

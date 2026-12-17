@@ -1,4 +1,5 @@
 #include "ashfall/terrain.hpp"
+#include "noise.hpp"
 
 #include <algorithm>
 #include <array>
@@ -16,50 +17,15 @@ const std::array<MaterialInfo, MaterialCount> Materials = {{
     {"IRON",    {226, 112, 46},  2.8F},
     {"CRYSTAL", {84,  214, 226}, 2.0F},
     {"BEDROCK", {44,  36,  46}, -1.0F},
+    {"CONCRETE", {132, 130, 134}, 2.4F},
+    {"BRICK",    {140, 72,  58},  1.8F},
+    {"MASONRY",  {126, 120, 112}, 2.2F},
+    {"PAVEMENT", {74,  70,  78},  2.0F},
+    {"SCORCHED EARTH", {58, 48, 48}, 0.9F},
+    {"RUSTED METAL", {150, 82, 50}, 2.6F},
 }};
 
 namespace {
-
-// Integer hashing keeps the generator independent of platform RNG libraries.
-std::uint32_t hash(int x, int y, int z, std::uint32_t seed) {
-    auto h = seed ^ (static_cast<std::uint32_t>(x) * 0x9e3779b9U);
-    h ^= static_cast<std::uint32_t>(y) * 0x85ebca6bU;
-    h ^= static_cast<std::uint32_t>(z) * 0xc2b2ae35U;
-    h ^= h >> 16U; h *= 0x7feb352dU;
-    h ^= h >> 15U; h *= 0x846ca68bU;
-    return h ^ (h >> 16U);
-}
-
-double lattice(int x, int y, int z, std::uint32_t seed) {
-    return static_cast<double>(hash(x, y, z, seed) & 0xffffU) / 32767.5 - 1.0;
-}
-
-double smooth(double t) { return t * t * (3.0 - 2.0 * t); }
-double mix(double a, double b, double t) { return a + (b - a) * t; }
-
-double noise2(double x, double z, std::uint32_t seed) {
-    const int ix = static_cast<int>(std::floor(x));
-    const int iz = static_cast<int>(std::floor(z));
-    const double tx = smooth(x - ix), tz = smooth(z - iz);
-    return mix(mix(lattice(ix, 0, iz, seed), lattice(ix + 1, 0, iz, seed), tx),
-               mix(lattice(ix, 0, iz + 1, seed), lattice(ix + 1, 0, iz + 1, seed), tx), tz);
-}
-
-double noise3(double x, double y, double z, std::uint32_t seed) {
-    const int ix = static_cast<int>(std::floor(x));
-    const int iy = static_cast<int>(std::floor(y));
-    const int iz = static_cast<int>(std::floor(z));
-    const double tx = smooth(x - ix), ty = smooth(y - iy), tz = smooth(z - iz);
-    const double a = mix(lattice(ix, iy, iz, seed), lattice(ix + 1, iy, iz, seed), tx);
-    const double b = mix(lattice(ix, iy + 1, iz, seed), lattice(ix + 1, iy + 1, iz, seed), tx);
-    const double c = mix(lattice(ix, iy, iz + 1, seed), lattice(ix + 1, iy, iz + 1, seed), tx);
-    const double d = mix(lattice(ix, iy + 1, iz + 1, seed), lattice(ix + 1, iy + 1, iz + 1, seed), tx);
-    return mix(mix(a, b, ty), mix(c, d, ty), tz);
-}
-
-double ramp(double low, double high, double value) {
-    return smooth(std::clamp((value - low) / (high - low), 0.0, 1.0));
-}
 
 // 3D noise on a coarse grid shared by every sample between its points. This is far
 // cheaper than per-sample noise and stays seamless between columns.
@@ -88,6 +54,60 @@ private:
 };
 } // namespace
 
+Terrain::Terrain(std::uint32_t seed, std::vector<glm::ivec2> settled)
+    : seed_(seed), settled_(std::make_shared<const std::vector<glm::ivec2>>(std::move(settled))) {}
+
+Biome Terrain::biome(double x, double z) const {
+    Biome b;
+    const double urban = noise2(x / 170.0, z / 170.0, seed_ ^ 0xc171U);
+    b.city = ramp(0.36, 0.47, urban);
+    b.burnt = ramp(0.16, 0.30, noise2(x / 150.0, z / 150.0, seed_ ^ 0xb127U)) * (1.0 - ramp(0.16, 0.32, urban));
+    const double fresh = b.city > 0.0 || b.burnt > 0.0 ? newLand(x, z) : 0.0;
+    b.city *= fresh;
+    b.burnt *= fresh;
+    return b;
+}
+double Terrain::newLand(double x, double z) const {
+    double nearest = 1.0e9;
+    for (const auto cell : *settled_) { // distance to the edge of a settled square
+        const double dx = std::max({cell.x * 1.0 * SettledCell - x, x - (cell.x + 1) * 1.0 * SettledCell, 0.0});
+        const double dz = std::max({cell.y * 1.0 * SettledCell - z, z - (cell.y + 1) * 1.0 * SettledCell, 0.0});
+        nearest = std::min(nearest, dx * dx + dz * dz);
+    }
+    return ramp(12.0, 60.0, std::sqrt(nearest));
+}
+double Terrain::cityGround(double x, double z) const { return 39.0 + noise2(x / 150.0, z / 150.0, seed_) * 4.0; }
+double Terrain::burntGround(double x, double z) const {
+    return 37.0 + noise2(x / 150.0, z / 150.0, seed_) * 6.0 + noise2(x / 30.0, z / 30.0, seed_ ^ 0x5cU) * 1.5;
+}
+// Approximate distance to the middle of the nearest trench.
+double Terrain::trench(double x, double z) const {
+    const double wx = x + noise2(x / 8.0, z / 8.0, seed_ ^ 0x7e1U) * 2.5, wz = z + noise2(x / 8.0, z / 8.0, seed_ ^ 0x7e2U) * 2.5;
+    const auto line = [&](double a, double b) { return noise2(a / 52.0, b / 52.0, seed_ ^ 0x7e3U); };
+    const double here = line(wx, wz), gx = line(wx + 1.0, wz) - here, gz = line(wx, wz + 1.0) - here;
+    return std::abs(here) / std::max(0.006, std::sqrt(gx * gx + gz * gz));
+}
+namespace {
+// Height change from at most one blast crater per cell.
+double craters(double x, double z, double cell, unsigned chance, double smallest, unsigned spread, double depth, std::uint32_t seed) {
+    double change = 0.0;
+    const int cellX = static_cast<int>(std::floor(x / cell)), cellZ = static_cast<int>(std::floor(z / cell));
+    for (int cz = cellZ - 1; cz <= cellZ + 1; ++cz) for (int cx = cellX - 1; cx <= cellX + 1; ++cx) {
+        const auto roll = hash(cx, 11, cz, seed);
+        if (roll % 100U >= chance) continue;
+        const double radius = smallest + ((roll >> 8U) % (spread * 8U)) / 8.0;
+        const double dx = x - (cx + 0.2 + ((roll >> 14U) % 64U) * 0.6 / 63.0) * cell;
+        const double dz = z - (cz + 0.2 + ((roll >> 22U) % 64U) * 0.6 / 63.0) * cell;
+        const double r = std::sqrt(dx * dx + dz * dz) / radius;
+        if (r > 1.7) continue;
+        const double rim = (r - 1.05) * 4.5;
+        if (r < 1.0) change -= (1.0 - r * r) * radius * depth;
+        change += std::exp(-rim * rim) * radius * 0.14;
+    }
+    return change;
+}
+} // namespace
+
 double Terrain::height(double x, double z) const {
     double h = 37.0 + noise2(x / 150.0, z / 150.0, seed_) * 10.0 +
                noise2(x / 48.0, z / 48.0, seed_ ^ 0x92b1U) * 6.0 +
@@ -109,10 +129,30 @@ double Terrain::height(double x, double z) const {
         if (r < 1.0) h -= (1.0 - r * r) * radius * 0.42;
         h += std::exp(-rim * rim) * radius * 0.12;
     }
+    const auto b = biome(x, z);
+    if (b.city > 0.0) h = mix(h, cityGround(x, z) + craters(x, z, 34.0, 45U, 2.5, 4U, 0.5, seed_ ^ 0xb0bU), b.city);
+    if (b.burnt > 0.0) {
+        const double d = trench(x, z);
+        double front = burntGround(x, z) + craters(x, z, 13.0, 78U, 2.6, 4U, 0.6, seed_ ^ 0x5e11U) +
+                       craters(x, z, 61.0, 50U, 7.0, 5U, 0.42, seed_ ^ 0x5e12U);
+        front += 0.8 * ramp(1.7, 2.5, d) * (1.0 - ramp(3.0, 5.0, d)) - 2.2 * (1.0 - ramp(1.0, 2.0, d)); // parapet, trench
+        h = mix(h, front, b.burnt);
+    }
     return std::clamp(h, 14.0, WorldHeight - 18.0);
 }
 
 Material Terrain::surface(double x, double z, double slope) const {
+    const auto b = biome(x, z);
+    const double patch = b.city > 0.0 || b.burnt > 0.0 ? noise2(x / 7.0, z / 7.0, seed_ ^ 0x9a7cU) : 0.0;
+    if (b.city + patch * 0.2 > 0.5) {
+        if (slope > 0.9) return Material::Soil;
+        if (onStreet(x, z) && patch < 0.45) return Material::Pavement;
+        return patch > 0.52 ? Material::Moss : (patch < -0.35 ? Material::Soil : Material::Ash);
+    }
+    if (b.burnt + patch * 0.2 > 0.5) {
+        if (slope > 0.85) return Material::Soil;
+        return patch > 0.68 ? Material::Ash : Material::Scorched;
+    }
     if (slope > 1.25) return Material::Rock;
     const double climate = noise2(x / 130.0, z / 130.0, seed_ ^ 0x7a66U) + noise2(x / 23.0, z / 23.0, seed_ ^ 0x31U) * 0.12;
     if (climate > 0.28) return Material::Sand;
@@ -135,6 +175,7 @@ ChunkData Terrain::generate(ChunkPos pos) const {
     const CoarseField warp(baseX, baseZ, 15.0, 12.0, seed_ ^ 0x0b5eU);
     const CoarseField cavern(baseX, baseZ, 24.0, 13.0, seed_ ^ 0xc44eU);
     const CoarseField tunnelA(baseX, baseZ, 34.0, 22.0, seed_ ^ 0x71a1U), tunnelB(baseX, baseZ, 34.0, 22.0, seed_ ^ 0x71b2U);
+    const auto nearby = ruins(baseX - 1, baseZ - 1, baseX + ChunkSize, baseZ + ChunkSize);
     const CoarseField ore(baseX, baseZ, 9.0, 8.0, seed_ ^ 0x0aeU);
 
     for (int z = -1; z <= ChunkSize; ++z) for (int x = -1; x <= ChunkSize; ++x) {
@@ -143,8 +184,10 @@ ChunkData Terrain::generate(ChunkPos pos) const {
         const double slope = std::sqrt(sx * sx + sz * sz);
         // Dividing by the slope length turns vertical offset into surface distance.
         const double steepness = std::sqrt(1.0 + slope * slope);
-        const double overhang = ramp(0.15, 0.55, noise2(wx / 90.0, wz / 90.0, seed_ ^ 0xa4c4U)) * 6.0;
-        const double entrance = ramp(0.2, 0.45, noise2(wx / 38.0, wz / 38.0, seed_ ^ 0xe472U));
+        const auto region = biome(wx, wz);
+        const double wild = 1.0 - std::max(region.city, region.burnt); // built-up land has no arches or sinkholes
+        const double overhang = ramp(0.15, 0.55, noise2(wx / 90.0, wz / 90.0, seed_ ^ 0xa4c4U)) * 6.0 * wild;
+        const double entrance = ramp(0.2, 0.45, noise2(wx / 38.0, wz / 38.0, seed_ ^ 0xe472U)) * wild;
         const Material top = surface(wx, wz, slope);
         for (int y = -1; y <= WorldHeight; ++y) {
             double density = (h - y) / steepness;
@@ -169,6 +212,13 @@ ChunkData Terrain::generate(ChunkPos pos) const {
             if (y >= WorldHeight - 3) density = -3.0;
             chunk.set(x, y, z, {Sample::encode(density), static_cast<std::uint8_t>(material)});
         }
+        for (const auto& ruin : nearby) ruin.shape(wx, wz, [&](int y, double solid, double carve, Material wall) {
+            if (y < 3 || y > WorldHeight - 4) return;
+            const auto old = chunk.get(x, y, z);
+            const double open = std::min(old.value(), carve);
+            const bool built = solid > open;
+            chunk.set(x, y, z, {Sample::encode(std::max(open, solid)), built ? static_cast<std::uint8_t>(wall) : old.tag});
+        });
     }
     return chunk;
 }
@@ -204,6 +254,27 @@ std::vector<Prop> Terrain::props(ChunkPos pos, const ChunkData& chunk) const {
                     if (chance < 40U) plant(x, y, z, PropKind::Tree, roll);
                     else if (chance < 52U) plant(x, y, z, PropKind::Rock, roll);
                     break;
+                case Material::Scorched: case Material::Pavement: {
+                    const double wx = baseX + x, wz = baseZ + z;
+                    if (chunk.get(x, y, z).material() == Material::Pavement) {
+                        if (chance < 9U) plant(x, y, z, PropKind::Wreck, roll);
+                        else if (chance < 24U) plant(x, y, z, PropKind::Rubble, roll);
+                        else if (chance < 32U) plant(x, y, z, PropKind::Lamp, roll);
+                        else if (chance < 37U) plant(x, y, z, PropKind::ScrapHeap, roll);
+                    } else if (const double line = trench(wx, wz); line > 2.0 && line < 3.4 && chance < 75U) {
+                        plant(x, y, z, PropKind::Sandbags, roll);
+                    } else if (line > 5.0 && line < 8.5 && chance < 60U) {
+                        plant(x, y, z, PropKind::Wire, roll);
+                    } else if (line > 2.0) {
+                        if (chance < 34U) plant(x, y, z, PropKind::BurntTree, roll);
+                        else if (chance < 48U) plant(x, y, z, PropKind::Stump, roll);
+                        else if (chance < 52U) plant(x, y, z, PropKind::ScrapHeap, roll);
+                    }
+                    break;
+                }
+                case Material::Brick: case Material::Concrete: case Material::Masonry:
+                    if (chance < 25U) plant(x, y, z, PropKind::Rubble, roll);
+                    break;
                 case Material::Ash: case Material::Sand:
                     if (chance < 5U) plant(x, y, z, PropKind::Spire, roll);
                     else if (chance < 22U) plant(x, y, z, PropKind::Rock, roll);
@@ -218,6 +289,20 @@ std::vector<Prop> Terrain::props(ChunkPos pos, const ChunkData& chunk) const {
                     plant(x, floor, z, PropKind::Crystal, roll * 31U);
                     break;
                 }
+            }
+        }
+    }
+    // What is worth finding lies on the floors of ruins.
+    for (const auto& ruin : ruins(baseX, baseZ, baseX + ChunkSize - 1, baseZ + ChunkSize - 1)) {
+        for (int i = 0; i < ruin.finds(); ++i) {
+            const auto roll = hash(static_cast<int>(ruin.base.x) + i, 23, static_cast<int>(ruin.base.z), seed_ ^ 0x10a7U);
+            const glm::dvec2 span = glm::max(glm::dvec2(0.0), ruin.half - 2.0);
+            const int x = static_cast<int>(std::floor(ruin.base.x + (((roll >> 4U) % 101U) / 50.0 - 1.0) * span.x)) - baseX;
+            const int z = static_cast<int>(std::floor(ruin.base.z + (((roll >> 12U) % 101U) / 50.0 - 1.0) * span.y)) - baseZ;
+            if (x < 0 || x >= ChunkSize || z < 0 || z >= ChunkSize) continue;
+            for (int y = static_cast<int>(ruin.base.y); y < ruin.base.y + 5; ++y) if (ground(x, y, z)) {
+                plant(x, y, z, roll % 100U < 45U ? PropKind::Machine : PropKind::ScrapHeap, roll);
+                break;
             }
         }
     }
@@ -238,7 +323,13 @@ double propRadius(const Prop& prop) {
     case PropKind::Tree: return 0.32 * prop.scale;
     case PropKind::Spire: return 0.40 * prop.scale;
     case PropKind::Crystal: return 0.35 * prop.scale;
-    case PropKind::Rock: break;
+    case PropKind::BurntTree: return 0.30 * prop.scale;
+    case PropKind::Stump: return 0.40 * prop.scale;
+    case PropKind::Wreck: return 1.15 * prop.scale;
+    case PropKind::Machine: return 0.50 * prop.scale;
+    case PropKind::Sandbags: return 0.60 * prop.scale;
+    case PropKind::Lamp: return 0.15;
+    case PropKind::Rock: case PropKind::Rubble: case PropKind::Wire: case PropKind::ScrapHeap: break;
     }
     return 0.0;
 }

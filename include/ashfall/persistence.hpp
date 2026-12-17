@@ -15,6 +15,8 @@ public:
     SaveStore(const SaveStore&) = delete;
     SaveStore& operator=(const SaveStore&) = delete;
     [[nodiscard]] std::uint32_t seed() const;
+    // Areas already played in before the generator changed; see Terrain.
+    [[nodiscard]] const std::vector<glm::ivec2>& settled() const;
     [[nodiscard]] std::optional<PlayerState> loadPlayer() const;
     [[nodiscard]] std::vector<SampleEdit> loadColumn(ChunkPos pos) const;
     void save(std::span<const ColumnRecord> columns, const PlayerState& player);

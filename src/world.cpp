@@ -89,7 +89,7 @@ struct World::Impl {
     std::vector<std::thread> workers;
 
     Impl(SaveStore& save, int requestedRadius, unsigned requestedWorkers)
-        : store(save), terrain(save.seed()), radius(std::clamp(requestedRadius, 1, 12)),
+        : store(save), terrain(save.seed(), save.settled()), radius(std::clamp(requestedRadius, 1, 12)),
           workerCount(std::clamp(requestedWorkers, 1U, 4U)) {
         const auto side = static_cast<std::size_t>(2 * radius + 3);
         columns.reserve(side * side);
@@ -360,13 +360,13 @@ double World::exposure(glm::dvec3 p) const {
 std::vector<glm::dvec4> World::obstacles(glm::dvec3 p) const {
     std::vector<glm::dvec4> result;
     const auto column = [](double v) { return floorDiv(static_cast<int>(std::floor(v)), ChunkSize); };
-    for (int cz = column(p.z - 1.5); cz <= column(p.z + 1.5); ++cz) for (int cx = column(p.x - 1.5); cx <= column(p.x + 1.5); ++cx) {
+    for (int cz = column(p.z - 2.5); cz <= column(p.z + 2.5); ++cz) for (int cx = column(p.x - 2.5); cx <= column(p.x + 2.5); ++cx) {
         const auto found = impl_->columns.find({cx, cz});
         if (found == impl_->columns.end() || !found->second.data) continue;
         for (const auto& prop : *found->second.props) {
             const glm::dvec3 base = glm::dvec3(prop.position) + glm::dvec3(cx * ChunkSize, 0, cz * ChunkSize);
             const double radius = propRadius(prop);
-            if (radius > 0.0 && std::abs(base.x - p.x) < 1.5 && std::abs(base.z - p.z) < 1.5 &&
+            if (radius > 0.0 && std::abs(base.x - p.x) < 2.5 && std::abs(base.z - p.z) < 2.5 &&
                 std::abs(base.y - p.y) < 3.0 && prop.standing(*found->second.data)) result.emplace_back(base, radius);
         }
     }
@@ -378,7 +378,6 @@ SculptResult World::sculpt(const Brush& brush) {
     const auto& c = brush.center;
     if (!std::isfinite(c.x + c.y + c.z + brush.radius + brush.rate) || brush.radius <= 0.0 || brush.radius > 8.0 || brush.rate <= 0.0 ||
         !loaded(c.x, c.z)) return result;
-    struct Change { int x, y, z; Sample sample; };
     std::vector<Change> changes;
     const double reach = brush.mode == SculptMode::Flatten ? brush.radius : brush.radius + 1.5;
     const glm::ivec3 lo(glm::ceil(c - reach)), hi(glm::floor(c + reach));
@@ -419,6 +418,7 @@ SculptResult World::sculpt(const Brush& brush) {
             if (volume < 0.0) {
                 if (old.material() == Material::Iron) result.iron -= volume;
                 if (old.material() == Material::Crystal) result.crystal -= volume;
+                if (old.material() == Material::Scrap) result.scrap -= volume;
             } else if (volume > 0.0) {
                 // Refilled ground is always soil, so ore cannot be dug twice.
                 next.tag = static_cast<std::uint8_t>(Material::Soil) | Sample::EditedBit;
@@ -426,7 +426,45 @@ SculptResult World::sculpt(const Brush& brush) {
             changes.push_back({x, y, z, next});
         }
     }
-    if (changes.empty()) return result;
+    commit(changes, lo, hi, result);
+    return result;
+}
+
+std::optional<World::Find> World::find(glm::dvec3 feet, glm::dvec3 direction, double reach) const {
+    std::optional<Find> best;
+    double lowest = 1.0e9;
+    if (!std::isfinite(feet.x + feet.y + feet.z) || std::abs(feet.x) > WorldLimit || std::abs(feet.z) > WorldLimit) return best;
+    const auto column = [](double v) { return floorDiv(static_cast<int>(std::floor(v)), ChunkSize); };
+    const glm::dvec2 ahead(direction.x, direction.z);
+    for (int cz = column(feet.z - reach); cz <= column(feet.z + reach); ++cz) for (int cx = column(feet.x - reach); cx <= column(feet.x + reach); ++cx) {
+        const auto found = impl_->columns.find({cx, cz});
+        if (found == impl_->columns.end() || !found->second.data) continue;
+        for (const auto& prop : *found->second.props) {
+            if (!searchable(prop.kind)) continue;
+            const auto at = glm::dvec3(prop.position) + glm::dvec3(cx * ChunkSize, 0, cz * ChunkSize);
+            const glm::dvec2 gap(at.x - feet.x, at.z - feet.z);
+            const double distance = glm::length(gap);
+            if (distance > reach || std::abs(at.y - feet.y) > 2.2 || !prop.standing(*found->second.data)) continue;
+            const double score = distance - glm::dot(gap, ahead) * 0.6;
+            if (score < lowest) { lowest = score; best = Find{prop.kind, at}; }
+        }
+    }
+    return best;
+}
+
+SculptResult World::take(const Find& find) {
+    SculptResult result;
+    const glm::ivec3 root(glm::floor(find.position));
+    if (!loaded(root.x, root.z)) return result;
+    // Marking the ground as edited is what removes a prop; its shape stays the same.
+    Sample sample = this->sample(root.x, root.y, root.z);
+    sample.tag |= Sample::EditedBit;
+    commit({{root.x, root.y, root.z, sample}}, root, root, result);
+    return result;
+}
+
+void World::commit(const std::vector<Change>& changes, glm::ivec3 lo, glm::ivec3 hi, SculptResult& result) {
+    if (changes.empty()) return;
     result.changed = true;
 
     for (const auto& e : changes) {
@@ -457,7 +495,6 @@ SculptResult World::sculpt(const Brush& brush) {
             }
         }
     }
-    return result;
 }
 
 void World::save(const PlayerState& player) {

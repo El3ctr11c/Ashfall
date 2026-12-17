@@ -145,10 +145,10 @@ void testPlayer() {
     maker.amount(Item::Iron) = 5.0; maker.amount(Item::Crystal) = 2.5;
     const auto stock = maker.state().inventory;
     maker.amount(Item::Crystal) = 0.5;
-    maker.craftBeacon(); maker.craftCharge();
+    maker.craft(Item::Beacon); maker.craft(Item::Charge);
     require(maker.amount(Item::Iron) == 5.0 && maker.amount(Item::Crystal) == 0.5, "failed recipes cost nothing");
     maker.state().inventory = stock;
-    maker.craftBeacon();
+    maker.craft(Item::Beacon);
     require(maker.amount(Item::Beacon) == 1.0 && maker.amount(Item::Iron) == 2.0 && maker.amount(Item::Crystal) == 0.5, "beacon recipe");
     maker.state().pitch = -35.0F;
     maker.placeBeacon(raycast(world, maker.eye(), maker.direction(), Player::Reach));
@@ -171,4 +171,41 @@ void testPlayer() {
     require(maker.dead(), "only respawning revives");
     maker.respawn({0, 51, 0});
     require(!maker.dead() && maker.amount(Item::Iron) == 2.0, "respawn keeps items");
+
+    // Carrying limits, loot, medkits, and upgrades.
+    Player scavenger = at(0, 53, 0);
+    require(scavenger.gain(Item::Medkit, 25) == 10.0 && scavenger.gain(Item::Medkit, 1) == 0.0, "stacks are limited");
+    scavenger.amount(Item::Iron) = 900.0;
+    require(scavenger.gain(Item::Iron, 5) == 0.0 && scavenger.amount(Item::Iron) == 900.0, "an overfull stack is left alone");
+    SculptResult wreck;
+    wreck.fallen = {{PropKind::Wreck, {3, 50, 3}}, {PropKind::Machine, {9, 50, 1}}, {PropKind::Tree, {}}};
+    require(!scavenger.collect(wreck).empty() && scavenger.amount(Item::Scrap) >= 5.0 && scavenger.amount(Item::Electronics) >= 2.0, "wrecks and machines hold parts");
+    require(scavenger.useMedkit() == "YOU ARE NOT HURT" && scavenger.amount(Item::Medkit) == 10.0, "medkits are not wasted");
+    scavenger.damage(80);
+    scavenger.useMedkit();
+    require(close(scavenger.state().health, 70.0) && scavenger.amount(Item::Medkit) == 9.0, "medkits heal");
+    for (const auto& recipe : Recipes) {
+        Player builder = at(0, 53, 0);
+        require(!builder.canCraft(recipe), "recipes need ingredients");
+        for (const auto& need : recipe.needs) builder.amount(need.item) += need.amount;
+        builder.craft(recipe);
+        require(builder.amount(recipe.result) == 1.0 && !builder.canCraft(recipe), "recipes use their ingredients once");
+        builder.state().inventory.fill(200.0);
+        builder.amount(recipe.result) = info(recipe.result).limit;
+        builder.craft(recipe);
+        require(builder.amount(recipe.result) == info(recipe.result).limit, "nothing is built beyond its limit");
+    }
+    scavenger.heal(100);
+    scavenger.amount(Item::Plating) = 2.0;
+    scavenger.damage(50);
+    require(close(scavenger.state().health, 65.0), "plating absorbs damage");
+    const auto leap = [&](double thrusters) {
+        Player jumper = at(-12, 50, 12);
+        jumper.amount(Item::Thrusters) = thrusters;
+        run(jumper, world, {}, 0.5);
+        double peak = 0.0;
+        for (int i = 0; i < 240; ++i) { jumper.step(world, {0, 0, i < 10 || (i > 40 && i < 50) || (i > 70 && i < 80), false}, Tick); peak = std::max(peak, jumper.state().y); }
+        return peak;
+    };
+    require(leap(0) < 52.0 && leap(1) > 52.4 && leap(1) < 54.0, "thrusters allow exactly one jump in midair");
 }

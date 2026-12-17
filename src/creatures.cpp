@@ -305,7 +305,7 @@ std::optional<CreatureHit> Creatures::aim(const World& world, const Player& play
 
 std::string Creatures::reward(Player& player, const Creature& c) {
     if (c.health > 0.0) return {};
-    player.amount(Item::Iron) += 1.0;
+    player.gain(Item::Iron, 1.0);
     return std::string(info(c.kind).name) + " DESTROYED / +1 IRON";
 }
 
@@ -392,6 +392,7 @@ void Creatures::explode(World& world, Player& player, glm::dvec3 center) {
 void Creatures::debris(const SculptResult& result) {
     for (const auto& prop : result.fallen) {
         const glm::vec3 color = prop.kind == PropKind::Tree ? glm::vec3(0.55F, 0.10F, 0.10F) :
+                                prop.kind == PropKind::BurntTree || prop.kind == PropKind::Stump ? glm::vec3(0.12F, 0.10F, 0.11F) :
                                 prop.kind == PropKind::Crystal ? glm::vec3(0.35F, 0.90F, 0.95F) : glm::vec3(0.42F, 0.37F, 0.44F);
         for (int i = 0; i < 4; ++i) burst(prop.position + glm::dvec3(0, 0.5 + i * 0.6, 0), color, 8, 4.0, prop.kind == PropKind::Crystal);
     }
