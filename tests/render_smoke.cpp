@@ -1,0 +1,105 @@
+#include "ashfall/renderer.hpp"
+#include <GL/glew.h>
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <algorithm>
+#include <array>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+#include <unordered_set>
+#include <vector>
+
+namespace {
+struct Context {
+    EGLDisplay display=EGL_NO_DISPLAY;
+    EGLSurface surface=EGL_NO_SURFACE;
+    EGLContext context=EGL_NO_CONTEXT;
+    ~Context() {
+        if(display!=EGL_NO_DISPLAY) {
+            eglMakeCurrent(display,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);
+            if(context!=EGL_NO_CONTEXT) eglDestroyContext(display,context);
+            if(surface!=EGL_NO_SURFACE) eglDestroySurface(display,surface);
+            eglTerminate(display);
+        }
+    }
+    void initialize(int width,int height) {
+        display=eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA,EGL_DEFAULT_DISPLAY,nullptr);
+        if(display==EGL_NO_DISPLAY || !eglInitialize(display,nullptr,nullptr)) throw std::runtime_error("No surfaceless EGL implementation");
+        if(!eglBindAPI(EGL_OPENGL_API)) throw std::runtime_error("EGL cannot bind desktop OpenGL");
+        const EGLint configAttributes[]={EGL_SURFACE_TYPE,EGL_PBUFFER_BIT,EGL_RENDERABLE_TYPE,EGL_OPENGL_BIT,
+            EGL_RED_SIZE,8,EGL_GREEN_SIZE,8,EGL_BLUE_SIZE,8,EGL_NONE};
+        EGLConfig config{};EGLint count=0;
+        if(!eglChooseConfig(display,configAttributes,&config,1,&count)||count!=1) throw std::runtime_error("No EGL pbuffer config");
+        const EGLint surfaceAttributes[]={EGL_WIDTH,width,EGL_HEIGHT,height,EGL_NONE};
+        surface=eglCreatePbufferSurface(display,config,surfaceAttributes);
+        if(surface==EGL_NO_SURFACE) throw std::runtime_error("Cannot create EGL pbuffer");
+        const EGLint attributes[]={EGL_CONTEXT_MAJOR_VERSION,3,EGL_CONTEXT_MINOR_VERSION,3,
+            EGL_CONTEXT_OPENGL_PROFILE_MASK,EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT,EGL_NONE};
+        context=eglCreateContext(display,config,EGL_NO_CONTEXT,attributes);
+        if(context==EGL_NO_CONTEXT) {
+            const EGLint fallback[]={EGL_CONTEXT_MAJOR_VERSION,3,EGL_CONTEXT_MINOR_VERSION,1,EGL_NONE};
+            context=eglCreateContext(display,config,EGL_NO_CONTEXT,fallback);
+        }
+        if(context==EGL_NO_CONTEXT || !eglMakeCurrent(display,surface,surface,context)) throw std::runtime_error("Cannot activate OpenGL context");
+        glewExperimental=GL_TRUE;
+        const auto result=glewInit();
+        // GLEW's GLX build reports no X display after initializing GL entry points.
+        if(result!=GLEW_OK && result!=GLEW_ERROR_NO_GLX_DISPLAY) throw std::runtime_error("GLEW initialization failed");
+        while(glGetError()!=GL_NO_ERROR) {}
+        if(!GLEW_VERSION_3_1) throw std::runtime_error("Need OpenGL 3.1+");
+    }
+};
+}
+int main(int argc,char** argv) {
+    using namespace ashfall;
+    try {
+        constexpr int width=960,height=540;
+        Context context;context.initialize(width,height);
+        std::cout<<"Renderer: "<<glGetString(GL_RENDERER)<<" | "<<glGetString(GL_VERSION)<<'\n';
+        Renderer renderer;
+        Terrain terrain(420);
+        std::vector<MeshUpdate> updates;
+        std::vector<ChunkPos> resident;
+        for(int z=-4;z<=4;++z) for(int x=-4;x<=4;++x) {
+            ChunkPos p{x,z};resident.push_back(p);updates.push_back({p,buildMesh(terrain.generate(p))});
+        }
+        renderer.sync(std::move(updates),resident);
+        const auto center=terrain.generate({0,0});
+        int ground=WorldHeight-1;
+        while(ground>0 && center.get(8,ground,8)==Block::Air) --ground;
+        PlayerState state;state.x=8.5;state.z=8.5;state.y=ground+1.01;state.yaw=-42;state.pitch=-12;
+        state.inventory[static_cast<std::size_t>(Block::Planks)]=28;
+        Player player(state);
+        HudState hud;hud.fps=60;hud.frameMs=16.7;hud.radius=4;hud.world.resident=81;
+        hud.message="FIRST SHELTER / RENDER VALIDATION";
+        renderer.draw(player,width,height,{},hud);
+        glFinish();
+        if(const auto error=glGetError();error!=GL_NO_ERROR) throw std::runtime_error("OpenGL error: "+std::to_string(error));
+        const auto statistics=renderer.stats();
+        if(statistics.drawCalls==0 || statistics.triangles<100) throw std::runtime_error("No terrain was submitted");
+        std::vector<unsigned char> pixels(width*height*3);
+        glPixelStorei(GL_PACK_ALIGNMENT,1);glReadPixels(0,0,width,height,GL_RGB,GL_UNSIGNED_BYTE,pixels.data());
+        std::unordered_set<unsigned> colors;
+        for(int y=180;y<350;++y) for(int x=340;x<800;++x) {
+            const auto index=static_cast<std::size_t>(y*width+x)*3;
+            colors.insert((static_cast<unsigned>(pixels[index])<<16U)|(static_cast<unsigned>(pixels[index+1])<<8U)|pixels[index+2]);
+        }
+        if(colors.size()<30) throw std::runtime_error("Scene is blank or lacks terrain detail");
+        if(argc>1) {
+            std::ofstream file(argv[1],std::ios::binary);
+            file<<"P6\n"<<width<<' '<<height<<"\n255\n";
+            for(int y=height-1;y>=0;--y) file.write(reinterpret_cast<const char*>(pixels.data()+y*width*3),width*3);
+            if(!file) throw std::runtime_error("Could not write smoke screenshot");
+        }
+        // Exercise resize, pause UI, and GPU chunk eviction, not just shader compilation.
+        hud.paused=true;hud.debug=true;renderer.draw(player,width,height,{1.0F,0,false},hud);
+        renderer.sync({},{});renderer.draw(player,width,height,{0.5F,20,false},hud);
+        if(renderer.stats().drawCalls!=0) throw std::runtime_error("Evicted meshes still render");
+        if(glGetError()!=GL_NO_ERROR) throw std::runtime_error("OpenGL resize/eviction error");
+        std::cout<<"PASS shaders, texture array, meshes, fog, HUD, resize and eviction; "
+                 <<statistics.drawCalls<<" draws, "<<statistics.triangles<<" triangles, "<<colors.size()<<" scene colors\n";
+        return 0;
+    } catch(const std::exception& e) {std::cerr<<"Renderer test: "<<e.what()<<'\n';return 1;}
+}

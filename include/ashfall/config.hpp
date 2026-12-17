@@ -1,0 +1,20 @@
+#pragma once
+#include <cstdint>
+#include <filesystem>
+namespace ashfall {
+struct Config {
+    int width = 1280, height = 720;
+    int viewRadius = 4;
+    unsigned workers = 1;
+    float renderScale = 0.5F;
+    int colorLevels = 20; // per channel; zero disables reduction
+    bool dither = true;
+    bool vsync = true;
+    double sensitivity = 0.10;
+    double autosaveSeconds = 30.0;
+    double dayLengthSeconds = 1200.0;
+    std::uint32_t seed = 420;
+    std::filesystem::path savePath = "saves/ashfall.sqlite3";
+    static Config load(const std::filesystem::path& path, bool required = false);
+};
+} // namespace ashfall

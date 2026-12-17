@@ -1,0 +1,37 @@
+#pragma once
+#include "ashfall/player.hpp"
+#include <memory>
+#include <span>
+#include <string>
+namespace ashfall {
+struct RenderStats {
+    std::size_t drawCalls{}, triangles{}, meshBytes{};
+};
+struct HudState {
+    double fps{}, frameMs{};
+    WorldStats world;
+    std::string message;
+    std::optional<RayHit> target;
+    bool paused = false, help = true, debug = false;
+    int radius = 4;
+};
+// Retro presentation applied to the 3D scene; the HUD stays at window resolution.
+struct RenderStyle {
+    float scale = 0.5F;   // 0.5 turns every scene pixel into an even 2x2 block
+    int colorLevels = 20; // levels per channel, zero for full colour
+    bool dither = true;
+};
+class Renderer {
+public:
+    Renderer(); // current OpenGL 3.1+ context, GLEW initialized
+    ~Renderer();
+    Renderer(const Renderer&) = delete;
+    Renderer& operator=(const Renderer&) = delete;
+    void sync(std::vector<MeshUpdate> updates, std::span<const ChunkPos> resident);
+    void draw(const Player& player, int width, int height, const RenderStyle& style, const HudState& hud);
+    [[nodiscard]] RenderStats stats() const;
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+} // namespace ashfall
