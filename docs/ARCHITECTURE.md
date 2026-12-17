@@ -25,6 +25,7 @@ There is no Vulkan backend. The client requests an OpenGL 3.3 core context, then
 | `src/world.cpp` | Resident columns, streaming jobs, edit overlays, revision tracking, mesh delivery |
 | `src/persistence.cpp` | SQLite schema, validation, sparse terrain deltas, atomic checkpoints |
 | `src/player.cpp` | Collision, movement, ray traversal, timed mining, placement, two crafting recipes |
+| `src/creatures.cpp` | Creature spawning and behavior, projectiles, combat, particles |
 | `src/renderer.cpp` | GPU resources, textures, fog and daylight, frustum culling, selection outline, HUD |
 | `src/config.cpp`, `config/t420.cfg` | Validated runtime configuration and conservative laptop settings |
 | `src/main.cpp` | Window and input lifecycle, fixed-step scheduling, session reload, save controls, rendered benchmark |
@@ -33,7 +34,7 @@ There is no Vulkan backend. The client requests an OpenGL 3.3 core context, then
 
 `ashfall_core` depends on GLM, SQLite, and the C++ thread library; it does not depend on a window or graphics context. `ashfall_render` adds OpenGL and GLEW. The `ashfall` executable adds GLFW. A graphics-free core build is useful for tests and CPU profiling, but it is **not a dedicated server**.
 
-The local player is a concrete class with a small persisted state. An ECS would add little to a milestone with one player and static blocks, so no ECS framework or placeholder entity layer is present. Add one when creatures, dropped items, machines, or replicated actors create real iteration and lifetime requirements. Stable saved IDs must remain independent of ECS implementation details.
+The local player is a concrete class with a small persisted state. Creatures, projectiles, and particles are small bounded vectors owned by one `Creatures` object, so no ECS framework is present. Add one when many creature types, dropped items, machines, or replicated actors create real iteration and lifetime requirements. Stable saved IDs must remain independent of ECS implementation details.
 
 ## World representation
 
@@ -69,6 +70,8 @@ Materials use small generated pixel textures in a texture array. The scene rende
 
 Movement uses a 120 Hz fixed step with bounded catch-up. A player AABB resolves against solid voxel cells; large movement is subdivided to limit tunneling. Jumping, sprinting, gravity, walls, floors, ceilings, and unloaded-column barriers share this collision path. There is no general rigid-body engine or structural collapse.
 
+Creatures run in the same fixed step. At most six exist, 14–26 blocks from the player when they appear: on the surface at night, or more than four blocks below natural ground at any time. They steer directly at the player and hop single blocks; there is no pathfinding. Daylight destroys surface creatures. They are not saved, so a reload starts with none.
+
 A voxel DDA ray selects blocks within five units. Mining validates the current target and accumulates material-dependent time; completion removes the block and grants its drop. Placement validates adjacency, available material, editable coordinates, empty space, and player overlap before consuming an inventory item. Recipes check availability and count overflow before changing inventories. These checks support reliable local interactions; they are not a multiplayer security boundary.
 
 The inventory contains block counts and a nine-slot hotbar. Current recipes are one log to four planks, and two sand plus one ore to one patterned glass block. These recipes and material definitions are compiled C++ data. A registry and data-driven recipe format belong to the next gameplay phase; the current build does not claim modding support.
@@ -81,7 +84,7 @@ Terrain edits, player state, and inventory commit in one transaction. The databa
 
 Save operations and delta reads currently run on the main thread. A large edit batch or slow disk can therefore stall a frame. Before construction volume grows substantially, measure these stalls, then introduce a storage worker with ordered checkpoint acknowledgements and bounded staging memory. Moving SQLite calls to another thread without preserving inventory/terrain transaction ordering would introduce duplication or loss risks.
 
-Schema version and generator version are checked before normal writes. An incompatible version is rejected rather than silently reinterpreting a player's world. Existing saves retain their original seed even when configuration requests a different one. **There is no migration utility yet.** The current save contains one local player and has not been validated for years of unattended operation.
+Schema version and generator version are checked before normal writes. An incompatible version is rejected rather than silently reinterpreting a player's world. Existing saves retain their original seed even when configuration requests a different one. Schema 1 worlds upgrade automatically to schema 2, which added player health: an untouched copy is written beside the save as `<save>.v1-backup`, then the change commits in one transaction. Older builds reject schema 2 saves, so keep that copy if you need to go back. **There is no generator migration yet.** The current save contains one local player and has not been validated for years of unattended operation.
 
 The long-term no-mandatory-wipe goal requires explicit compatibility work:
 

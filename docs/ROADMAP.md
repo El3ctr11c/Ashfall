@@ -17,13 +17,21 @@ The project advances through playable, testable milestones. No date, concurrent-
 - Global day/night illumination and original generated texture/UI assets.
 - ULTRAKILL-inspired presentation: low-resolution scene, dithered color reduction, high-contrast lighting, and a procedural burning sky.
 
-Acceptance scenario: create a world, collect timber and terrain materials, craft planks, build a small shelter across a column boundary, walk away until it unloads, return, save, restart the process, and verify the shelter and inventory. Automated tests cover core parts of that path, including stale-worker results and checkpoint rollback. A full interactive playthrough and hardware profiling remain distinct verification steps; consult the README for the latest recorded validation.
+Acceptance scenario: create a world, collect timber and terrain materials, craft planks, build a small shelter across a column boundary, walk away until it unloads, return, save, restart the process, and verify the shelter and inventory. Automated tests cover core parts of that path, including stale-worker results and checkpoint rollback. A full interactive playthrough and hardware profiling remain distinct verification steps.
 
-Current scope is single-player. Health, hunger, thirst, stamina depletion, temperature, injuries, death, creatures, farming, audio, multiplayer, structural physics, machinery, factions, economy, and modding are **not implemented**. Nor are terrain LOD, hierarchical occlusion, dynamic shadows, water simulation, transparent glass, or the full proposed biome set. A core-only executable is not a game server. The procedural world has a fixed 96-voxel vertical height and explicit horizontal bounds.
+Current scope is single-player. Hunger, thirst, stamina depletion, temperature, farming, audio, multiplayer, structural physics, machinery, factions, economy, and modding are **not implemented**. Nor are terrain LOD, hierarchical occlusion, dynamic shadows, water simulation, transparent glass, or the full proposed biome set. A core-only executable is not a game server. The procedural world has a fixed 96-voxel vertical height and explicit horizontal bounds.
 
 ## Milestone 2 — Survival and maintainable content
 
-Introduce stable item/material registries and data-driven recipes before expanding the content catalog. Add equipment and stack limits, crafting stations, storage containers, health and survival needs, recovery, and a clear death/inventory policy. Make material strength and tool effectiveness distinct from mining duration. Add a small renewable food loop and localized sound feedback before broad wildlife or farming systems.
+**Implemented so far:**
+
+- Health, fall damage, delayed regeneration, death, and respawn at the world origin. Policy: the player keeps all items.
+- Night and deep-cave creatures (Husk, Ember), strikes, parries, and an ore-powered ranged shot.
+- A backed-up, transactional save migration from schema 1 to schema 2.
+
+**Remaining:**
+
+Introduce stable item/material registries and data-driven recipes before expanding the content catalog. Add equipment and stack limits, crafting stations, storage containers, and survival needs. Make material strength and tool effectiveness distinct from mining duration. Add a small renewable food loop and localized sound feedback before broad wildlife or farming systems.
 
 Improve save and content compatibility alongside gameplay: schema migration tests, generator fixtures across supported compiler builds, backup/restore tooling, and profiling of large edit checkpoints. Evaluate compressed regions and independent vertical sections only with benchmarks demonstrating the need.
 

@@ -4,6 +4,7 @@
 #include <EGL/eglext.h>
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -74,7 +75,25 @@ int main(int argc,char** argv) {
         Player player(state);
         HudState hud;hud.fps=60;hud.frameMs=16.7;hud.radius=4;hud.world.resident=81;
         hud.message="FIRST SHELTER / RENDER VALIDATION";
+        Creatures creatures(3,false);
+        const auto front=glm::dvec3(state.x,state.y,state.z);
+        const auto facing=glm::normalize(glm::dvec3(player.direction().x,0,player.direction().z));
+        const glm::dvec3 side(-facing.z,0,facing.x);
+        for(const double offset:{-0.9,0.9}) {
+            auto place=front+facing*3.5+side*offset;
+            place.y=terrain.height(static_cast<int>(std::floor(place.x)),static_cast<int>(std::floor(place.z)))+1.0;
+            auto& husk=creatures.spawn(CreatureKind::Husk,place);
+            husk.yaw=std::atan2(-facing.z,-facing.x)+offset*0.5;husk.stride=0.6+offset*0.5;
+            if(offset>0) husk.windup=0.2;
+        }
+        auto& ember=creatures.spawn(CreatureKind::Ember,front+facing*5.0+side*3.0+glm::dvec3(0,1.8,0));
+        ember.yaw=std::atan2(-facing.z,-facing.x);ember.windup=0.3;
+        creatures.projectiles().push_back({front+facing*3.0-side*2.2+glm::dvec3(0,1.6,0),{},1.3,false});
+        creatures.burst(front+facing*3.2+side*0.9+glm::dvec3(0,1.2,0),{0.62F,0.03F,0.03F},30,1.0);
         renderer.draw(player,width,height,{},hud);
+        const auto emptyTriangles=renderer.stats().triangles;
+        renderer.draw(player,width,height,{},hud,&creatures);
+        if(renderer.stats().triangles<=emptyTriangles) throw std::runtime_error("Creatures were not submitted");
         glFinish();
         if(const auto error=glGetError();error!=GL_NO_ERROR) throw std::runtime_error("OpenGL error: "+std::to_string(error));
         const auto statistics=renderer.stats();
@@ -93,12 +112,14 @@ int main(int argc,char** argv) {
             for(int y=height-1;y>=0;--y) file.write(reinterpret_cast<const char*>(pixels.data()+y*width*3),width*3);
             if(!file) throw std::runtime_error("Could not write smoke screenshot");
         }
+        Player fallen(state);fallen.damage(1000);
+        renderer.draw(fallen,width,height,{},hud,&creatures);
         // Exercise resize, pause UI, and GPU chunk eviction, not just shader compilation.
         hud.paused=true;hud.debug=true;renderer.draw(player,width,height,{1.0F,0,false},hud);
         renderer.sync({},{});renderer.draw(player,width,height,{0.5F,20,false},hud);
         if(renderer.stats().drawCalls!=0) throw std::runtime_error("Evicted meshes still render");
         if(glGetError()!=GL_NO_ERROR) throw std::runtime_error("OpenGL resize/eviction error");
-        std::cout<<"PASS shaders, texture array, meshes, fog, HUD, resize and eviction; "
+        std::cout<<"PASS shaders, texture array, meshes, creatures, fog, HUD, death screen, resize and eviction; "
                  <<statistics.drawCalls<<" draws, "<<statistics.triangles<<" triangles, "<<colors.size()<<" scene colors\n";
         return 0;
     } catch(const std::exception& e) {std::cerr<<"Renderer test: "<<e.what()<<'\n';return 1;}

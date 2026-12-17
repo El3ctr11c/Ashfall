@@ -9,7 +9,8 @@
 
 namespace ashfall {
 namespace {
-constexpr std::int64_t SchemaVersion = 1;
+// Version 2 added player.health.
+constexpr std::int64_t SchemaVersion = 2;
 
 [[noreturn]] void databaseError(sqlite3* db, const std::string& operation) {
     throw std::runtime_error(operation + ": " + sqlite3_errmsg(db));
@@ -83,6 +84,7 @@ void validatePlayer(const PlayerState& player) {
         player.y < 0.0 || player.y > WorldHeight + 256.0 ||
         player.pitch < -90.0F || player.pitch > 90.0F ||
         std::abs(player.yaw) > 360.0F ||
+        !std::isfinite(player.health) || player.health < 0.0 || player.health > 100.0 ||
         player.dayTime < 0.0 || player.dayTime >= 1.0 ||
         player.selected < 0 || player.selected >= static_cast<int>(Hotbar.size())) {
         throw std::runtime_error("Save contains an out-of-range player state");
@@ -103,6 +105,28 @@ std::int64_t metadata(sqlite3* db, const char* key) {
     sqlite3_bind_text(query.get(), 1, key, -1, SQLITE_STATIC);
     if (!query.row()) throw std::runtime_error(std::string("Save is missing metadata: ") + key);
     return readInteger(query.get(), 0);
+}
+
+// Copies the untouched world beside itself, then upgrades it in one transaction.
+void migrateFromVersion1(sqlite3* db, const std::filesystem::path& path) {
+    auto backup = path;
+    backup += ".v1-backup";
+    if (!std::filesystem::exists(backup)) {
+        const auto utf8 = backup.u8string();
+        const std::string name(utf8.begin(), utf8.end());
+        Statement copy(db, "VACUUM INTO ?1");
+        sqlite3_bind_text(copy.get(), 1, name.c_str(), -1, SQLITE_TRANSIENT);
+        copy.row();
+    }
+    execute(db, "BEGIN IMMEDIATE");
+    try {
+        execute(db, "ALTER TABLE player ADD COLUMN health REAL NOT NULL DEFAULT 100;"
+                    "UPDATE metadata SET value=2 WHERE key='schema_version'");
+        execute(db, "COMMIT");
+    } catch (...) {
+        sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
+        throw;
+    }
 }
 } // namespace
 
@@ -141,7 +165,7 @@ SaveStore::SaveStore(const std::filesystem::path& path, std::uint32_t requestedS
                 "CREATE INDEX edits_column ON edits(cx,cz);"
                 "CREATE TABLE player(id INTEGER PRIMARY KEY CHECK(id=1),x REAL NOT NULL,y REAL NOT NULL,"
                 "z REAL NOT NULL,yaw REAL NOT NULL,pitch REAL NOT NULL,selected INTEGER NOT NULL,"
-                "day_time REAL NOT NULL);"
+                "day_time REAL NOT NULL,health REAL NOT NULL DEFAULT 100);"
                 "CREATE TABLE inventory(block INTEGER PRIMARY KEY,amount INTEGER NOT NULL);");
             Statement insert(impl_->db, "INSERT INTO metadata(key,value) VALUES(?1,?2)");
             const char* keys[] = {"schema_version", "generator_version", "seed"};
@@ -158,11 +182,13 @@ SaveStore::SaveStore(const std::filesystem::path& path, std::uint32_t requestedS
             throw;
         }
     }
-    if (metadata(impl_->db, "schema_version") != SchemaVersion) {
-        throw std::runtime_error("Unsupported save schema version; keep this world and use a compatible build");
-    }
     if (metadata(impl_->db, "generator_version") != GeneratorVersion) {
         throw std::runtime_error("Unsupported terrain generator version; refusing to change this world's terrain");
+    }
+    const auto schema = metadata(impl_->db, "schema_version");
+    if (schema == 1) migrateFromVersion1(impl_->db, path);
+    else if (schema != SchemaVersion) {
+        throw std::runtime_error("Unsupported save schema version; keep this world and use a compatible build");
     }
     const auto storedSeed = metadata(impl_->db, "seed");
     if (storedSeed < 0 || storedSeed > std::numeric_limits<std::uint32_t>::max()) {
@@ -180,7 +206,7 @@ SaveStore::~SaveStore() = default;
 std::uint32_t SaveStore::seed() const { return impl_->seed; }
 
 std::optional<PlayerState> SaveStore::loadPlayer() const {
-    Statement query(impl_->db, "SELECT x,y,z,yaw,pitch,selected,day_time FROM player WHERE id=1");
+    Statement query(impl_->db, "SELECT x,y,z,yaw,pitch,selected,day_time,health FROM player WHERE id=1");
     const bool hasPlayer = query.row();
     PlayerState player;
     if (hasPlayer) {
@@ -197,6 +223,7 @@ std::optional<PlayerState> SaveStore::loadPlayer() const {
         player.pitch = static_cast<float>(pitch);
         player.selected = static_cast<int>(selected);
         player.dayTime = readReal(query.get(), 6);
+        player.health = readReal(query.get(), 7);
         validatePlayer(player);
     }
     Statement inventory(impl_->db, "SELECT block,amount FROM inventory ORDER BY block");
@@ -269,11 +296,12 @@ void SaveStore::save(std::span<const Edit> edits, const PlayerState& player) {
             voxel.row(); voxel.reset();
         }
         Statement state(impl_->db,
-            "INSERT OR REPLACE INTO player(id,x,y,z,yaw,pitch,selected,day_time) "
-            "VALUES(1,?1,?2,?3,?4,?5,?6,?7)");
+            "INSERT OR REPLACE INTO player(id,x,y,z,yaw,pitch,selected,day_time,health) "
+            "VALUES(1,?1,?2,?3,?4,?5,?6,?7,?8)");
         state.real(1, player.x); state.real(2, player.y); state.real(3, player.z);
         state.real(4, player.yaw); state.real(5, player.pitch);
         state.integer(6, player.selected); state.real(7, player.dayTime);
+        state.real(8, player.health);
         state.row();
         execute(impl_->db, "DELETE FROM inventory");
         Statement item(impl_->db, "INSERT INTO inventory(block,amount) VALUES(?1,?2)");

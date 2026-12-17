@@ -15,6 +15,12 @@ endif()
 find_package(Threads REQUIRED)
 find_package(SQLite3 REQUIRED)
 find_package(glm CONFIG REQUIRED)
+# CMake renamed this target; keep older releases working without a warning.
+if(TARGET SQLite3::SQLite3)
+    set(ASHFALL_SQLITE SQLite3::SQLite3)
+else()
+    set(ASHFALL_SQLITE SQLite::SQLite3)
+endif()
 
 add_library(ashfall_options INTERFACE)
 if(MSVC)
@@ -28,9 +34,9 @@ else()
 endif()
 
 add_library(ashfall_core
-    src/terrain.cpp src/mesh.cpp src/persistence.cpp src/world.cpp src/player.cpp src/config.cpp)
+    src/terrain.cpp src/mesh.cpp src/persistence.cpp src/world.cpp src/player.cpp src/creatures.cpp src/config.cpp)
 target_include_directories(ashfall_core PUBLIC include)
-target_link_libraries(ashfall_core PUBLIC glm::glm SQLite::SQLite3 Threads::Threads ashfall_options)
+target_link_libraries(ashfall_core PUBLIC glm::glm ${ASHFALL_SQLITE} Threads::Threads ashfall_options)
 
 add_executable(ashfall_bench tools/benchmark.cpp)
 target_link_libraries(ashfall_bench PRIVATE ashfall_core)
@@ -49,7 +55,7 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
-    add_executable(ashfall_tests tests/main.cpp tests/terrain_tests.cpp tests/world_tests.cpp tests/player_tests.cpp tests/config_tests.cpp)
+    add_executable(ashfall_tests tests/main.cpp tests/terrain_tests.cpp tests/world_tests.cpp tests/player_tests.cpp tests/creature_tests.cpp tests/config_tests.cpp)
     target_link_libraries(ashfall_tests PRIVATE ashfall_core)
     add_test(NAME core COMMAND ashfall_tests)
     set_tests_properties(core PROPERTIES TIMEOUT 60)

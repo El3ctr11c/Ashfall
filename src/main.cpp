@@ -10,6 +10,7 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -115,12 +116,25 @@ struct Session {
     SaveStore store;
     std::unique_ptr<World> world;
     Player player{PlayerState{}};
-    explicit Session(const Config& config):store(config.savePath,config.seed) {reload(config);}
+    Creatures creatures;
+    static constexpr double SpawnX=8.5,SpawnZ=8.5;
+    explicit Session(const Config& config):store(config.savePath,config.seed),creatures(std::random_device{}(),config.creatures) {reload(config);}
+    static double groundAt(const World& world,double px,double pz) {
+        const int x=static_cast<int>(std::floor(px)),z=static_cast<int>(std::floor(pz));
+        int y=WorldHeight-1;
+        while(y>0&&!info(world.block(x,y,z)).solid) --y;
+        return y+1.01;
+    }
+    void respawn() {
+        world->loadSpawn(SpawnX,SpawnZ);
+        player.respawn({SpawnX,groundAt(*world,SpawnX,SpawnZ),SpawnZ});
+        creatures.clear();
+    }
     void reload(const Config& config) {
         auto saved=store.loadPlayer();
         auto nextWorld=std::make_unique<World>(store,config.viewRadius,config.workers);
         PlayerState state=saved.value_or(PlayerState{});
-        if(!saved) {state.x=8.5;state.z=8.5;state.yaw=-42;state.pitch=-10;}
+        if(!saved) {state.x=SpawnX;state.z=SpawnZ;state.yaw=-42;state.pitch=-10;}
         nextWorld->loadSpawn(state.x,state.z);
         auto obstructed=[&](double feet) {
             const int x=static_cast<int>(std::floor(state.x)),z=static_cast<int>(std::floor(state.z));
@@ -128,13 +142,8 @@ struct Session {
                 if(info(nextWorld->block(x,y,z)).solid) return true;
             return false;
         };
-        if(!saved || obstructed(state.y)) {
-            const int x=static_cast<int>(std::floor(state.x)),z=static_cast<int>(std::floor(state.z));
-            int y=WorldHeight-1;
-            while(y>0&&!info(nextWorld->block(x,y,z)).solid) --y;
-            state.y=y+1.01;
-        }
-        world=std::move(nextWorld);player=Player(state);
+        if(!saved || obstructed(state.y)) state.y=groundAt(*nextWorld,state.x,state.z);
+        world=std::move(nextWorld);player=Player(state);creatures.clear();
     }
 };
 void screenshot(const std::filesystem::path& path,int width,int height) {
@@ -164,7 +173,7 @@ int run(const Arguments& args) {
     hud.message="FIRST SHELTER: MINE TIMBER. CRAFT PLANKS. BUILD.";
     double messageUntil=glfwGetTime()+9;
     double previous=glfwGetTime(),start=previous,autosaveAt=previous+config.autosaveSeconds;
-    double accumulator=0,placeCooldown=0,frameAverage=1.0/60.0,titleAt=previous;
+    double accumulator=0,placeCooldown=0,strikeCooldown=0,slugCooldown=0,frameAverage=1.0/60.0,titleAt=previous;
     int frames=0;
     std::vector<double> benchmarkTimes;
     benchmarkTimes.reserve(10'000);
@@ -175,7 +184,7 @@ int run(const Arguments& args) {
     };
     auto held=[&](int key){return glfwGetKey(window.get(),key)==GLFW_PRESS;};
     auto pressed=[&](int key){return input.pressed[static_cast<std::size_t>(key)];};
-    bool cleanExit=false;
+    bool cleanExit=false,mouseWasDown=false;
     while(!glfwWindowShouldClose(window.get())) {
         const double now=glfwGetTime(),rawDt=now-previous;
         previous=now;
@@ -202,7 +211,9 @@ int run(const Arguments& args) {
             } catch(const std::exception& e) {std::cerr<<"Reload failed: "<<e.what()<<'\n';message("RELOAD FAILED - CHECK TERMINAL");}
         }
         if(hud.paused && pressed(GLFW_KEY_Q) && save()) {cleanExit=true;break;}
-        if(input.captured) {
+        if(input.captured && session.player.dead()) {
+            if(pressed(GLFW_KEY_SPACE)) {session.respawn();accumulator=0;message("YOU RISE WHERE YOU BEGAN");}
+        } else if(input.captured) {
             session.player.look(input.lookX,input.lookY,config.sensitivity);
             for(int i=0;i<9;++i) if(pressed(GLFW_KEY_1+i)) session.player.state().selected=i;
             if(input.scroll!=0) {
@@ -220,20 +231,51 @@ int run(const Arguments& args) {
             movement.right=static_cast<float>(held(GLFW_KEY_D))-static_cast<float>(held(GLFW_KEY_A));
             movement.jump=held(GLFW_KEY_SPACE);movement.sprint=held(GLFW_KEY_LEFT_SHIFT);
             if(args.benchmark>0) {movement={};session.player.look(dt*90,0,1.0);}
+            const bool alive=!session.player.dead();
             accumulator+=dt;
             constexpr double tick=1.0/120.0;
             int steps=0;
             while(accumulator>=tick && steps<12) {
-                session.player.step(*session.world,movement,tick);accumulator-=tick;++steps;
+                if(!session.player.dead()) session.player.step(*session.world,movement,tick);
+                session.creatures.step(*session.world,session.player,tick);
+                accumulator-=tick;++steps;
             }
             if(steps==12) accumulator=std::min(accumulator,tick);
             auto& day=session.player.state().dayTime;
             day=std::fmod(day+dt/config.dayLengthSeconds,1.0);
+            if(alive && session.player.dead()) message("KILLED");
             hud.target=raycast(*session.world,session.player.eye(),session.player.direction());
-            const bool mining=!resumed && glfwGetMouseButton(window.get(),GLFW_MOUSE_BUTTON_LEFT)==GLFW_PRESS;
-            message(session.player.mine(*session.world,hud.target,mining,dt));
+            const auto enemy=session.creatures.aim(*session.world,session.player,Creatures::SlugReach);
+            hud.enemy={};
+            if(enemy) {
+                const auto& creature=session.creatures.creatures()[enemy->index];
+                hud.enemy=info(creature.kind).name;
+                hud.enemyHealth=static_cast<float>(creature.health/info(creature.kind).health);
+            }
+            const bool mouseDown=glfwGetMouseButton(window.get(),GLFW_MOUSE_BUTTON_LEFT)==GLFW_PRESS;
+            strikeCooldown=std::max(0.0,strikeCooldown-dt);slugCooldown=std::max(0.0,slugCooldown-dt);
+            const bool inReach=enemy && enemy->distance<=Creatures::StrikeReach;
+            if(mouseDown && !mouseWasDown && !resumed && session.creatures.parry(session.player)) {
+                message("PARRIED");strikeCooldown=0.35;
+            } else if(mouseDown && !resumed && inReach && strikeCooldown<=0) {
+                message(session.creatures.strike(*session.world,session.player));strikeCooldown=0.35;
+            }
+            mouseWasDown=mouseDown;
+            // A strike that just landed should not chip away at the wall behind it.
+            const bool mining=mouseDown && !resumed && !inReach && strikeCooldown<=0 && !session.player.dead();
+            const auto mined=hud.target;
+            const auto minedMessage=session.player.mine(*session.world,hud.target,mining,dt);
+            if(mined && !minedMessage.empty() && session.world->block(mined->block.x,mined->block.y,mined->block.z)==Block::Air) {
+                const auto& rgb=info(mined->material).color;
+                session.creatures.burst(glm::dvec3(mined->block.x,mined->block.y,mined->block.z)+0.5,
+                                        glm::vec3(rgb[0],rgb[1],rgb[2])/255.0F,14,3.0);
+            }
+            message(minedMessage);
+            if(pressed(GLFW_KEY_F) && slugCooldown<=0 && !session.player.dead()) {
+                message(session.creatures.fireSlug(*session.world,session.player));slugCooldown=0.5;
+            }
             placeCooldown=std::max(0.0,placeCooldown-dt);
-            if(glfwGetMouseButton(window.get(),GLFW_MOUSE_BUTTON_RIGHT)==GLFW_PRESS && placeCooldown<=0) {
+            if(!session.player.dead() && glfwGetMouseButton(window.get(),GLFW_MOUSE_BUTTON_RIGHT)==GLFW_PRESS && placeCooldown<=0) {
                 message(session.player.place(*session.world,hud.target));placeCooldown=0.20;
             }
         } else {
@@ -246,7 +288,7 @@ int run(const Arguments& args) {
         renderer.sync(session.world->takeMeshUpdates(),resident);
         int width=0,height=0;glfwGetFramebufferSize(window.get(),&width,&height);
         if(width==0||height==0) {glfwWaitEventsTimeout(0.1);previous=glfwGetTime();continue;}
-        renderer.draw(session.player,width,height,{config.renderScale,config.colorLevels,config.dither},hud);
+        renderer.draw(session.player,width,height,{config.renderScale,config.colorLevels,config.dither},hud,&session.creatures);
         ++frames;
         if(!args.screenshot.empty() && frames==(args.frames>0?args.frames:120)) screenshot(args.screenshot,width,height);
         glfwSwapBuffers(window.get());
@@ -277,6 +319,7 @@ int main(int argc,char** argv) {
                  <<"               [--benchmark-seconds N] [--frames N] [--screenshot FILE.ppm]\n"
                  <<"WASD / mouse: move / look. Space: jump. Shift: sprint.\n"
                  <<"Hold left mouse: mine and collect. Right mouse: place. 1-9 / wheel: hotbar.\n"
+                 <<"Left mouse also strikes creatures and parries shots. F: fire one iron ore.\n"
                  <<"R: one log to four planks. G: two sand + ore to glass.\n"
                  <<"F1: guide. F3: stats. F5: save. F9: discard unsaved progress and reload.\n"
                  <<"Esc: pause / release mouse. Q while paused: save and quit.\n";

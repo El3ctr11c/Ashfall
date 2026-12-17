@@ -77,6 +77,7 @@ void testWorld() {
     player.pitch = -21.0F;
     player.selected = 3;
     player.dayTime = 0.875;
+    player.health = 41.5;
     player.inventory[static_cast<std::size_t>(Block::Dirt)] = 37;
     player.inventory[static_cast<std::size_t>(Block::Planks)] = 12;
     const std::vector<Edit> changes = {
@@ -103,7 +104,7 @@ void testWorld() {
         require(loaded.has_value(), "Saved player was lost");
         require(loaded->x == player.x && loaded->y == player.y && loaded->z == player.z &&
                 loaded->yaw == player.yaw && loaded->pitch == player.pitch &&
-                loaded->selected == player.selected && loaded->dayTime == player.dayTime &&
+                loaded->selected == player.selected && loaded->dayTime == player.dayTime && loaded->health == player.health &&
                 loaded->inventory == player.inventory, "Player checkpoint did not round-trip");
         const std::vector<Edit> replace = {{{15, 65, 0}, Block::Air}};
         save.save(replace, player);
@@ -187,6 +188,29 @@ void testWorld() {
                 "Inventory checkpoint did not survive reopening");
     }
 
+    {
+        // A world from before health existed upgrades in place and leaves a usable copy.
+        const auto oldPath = temporary.path / "version1.sqlite";
+        std::filesystem::copy_file(savePath, oldPath);
+        rawSql(oldPath, "ALTER TABLE player DROP COLUMN health; UPDATE metadata SET value=1 WHERE key='schema_version'");
+        auto backupPath = oldPath;
+        backupPath += ".v1-backup";
+        for (int opening = 0; opening < 2; ++opening) {
+            SaveStore upgraded(oldPath, 0);
+            const auto loaded = upgraded.loadPlayer();
+            require(upgraded.seed() == 12345 && loaded && loaded->health == 100.0 && loaded->x == player.x &&
+                    loaded->inventory == player.inventory && upgraded.loadEdits({0, 0}).size() == changes.size(),
+                    "Version 1 save lost data while upgrading");
+            upgraded.save({}, *loaded);
+        }
+        require(std::filesystem::exists(backupPath), "Upgrade did not keep a backup");
+        rawSql(backupPath, "SELECT x FROM player; UPDATE metadata SET value=value WHERE key='schema_version' AND value=1");
+        SaveStore restored(backupPath, 0);
+        require(restored.loadPlayer()->inventory == player.inventory, "Backup of a version 1 save is not usable");
+    }
+    rawSql(savePath, "UPDATE metadata SET value=999 WHERE key='schema_version'");
+    expectFailure([&] { SaveStore future(savePath, 12345); }, "Future schema was accepted");
+    rawSql(savePath, "UPDATE metadata SET value=2 WHERE key='schema_version'");
     rawSql(savePath, "UPDATE metadata SET value=999 WHERE key='generator_version'");
     expectFailure([&] { SaveStore incompatible(savePath, 12345); }, "Incompatible generator was accepted");
     rawSql(savePath, "UPDATE metadata SET value=1 WHERE key='generator_version'; DELETE FROM inventory WHERE block=3");

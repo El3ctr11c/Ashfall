@@ -1,0 +1,79 @@
+#pragma once
+#include "ashfall/player.hpp"
+#include <cstdint>
+#include <random>
+#include <span>
+#include <string_view>
+#include <vector>
+namespace ashfall {
+enum class CreatureKind : std::uint8_t { Husk, Ember };
+struct CreatureInfo {
+    std::string_view name;
+    double radius, height, health, speed;
+};
+[[nodiscard]] const CreatureInfo& info(CreatureKind kind);
+struct Creature {
+    CreatureKind kind{};
+    glm::dvec3 position{}; // center of the feet, like the player
+    glm::dvec3 velocity{}, push{};
+    double health{}, yaw{}; // yaw in radians, zero faces +X
+    double cooldown{}; // until another attack can begin
+    double windup{};   // above zero while telegraphing an attack
+    double hurt{};     // above zero while flashing from a hit
+    double stride{};   // distance walked, drives the leg animation
+    bool grounded = false;
+};
+struct Projectile {
+    glm::dvec3 position{}, velocity{};
+    double life{};
+    bool reflected = false; // parried shots hurt creatures instead of the player
+};
+struct Particle {
+    glm::dvec3 position{}, velocity{};
+    glm::vec3 color{};
+    float size{}, life{};
+    bool glowing = false;
+};
+struct CreatureHit { std::size_t index; double distance; }; // valid until the next step
+
+// Transient hostile life around the player. Nothing here is saved: the world
+// repopulates after loading, so creatures never affect save compatibility.
+class Creatures {
+public:
+    static constexpr double StrikeReach = 3.2;
+    static constexpr double SlugReach = 40.0;
+    static constexpr std::size_t Limit = 6;
+    static constexpr std::size_t ParticleLimit = 400;
+    explicit Creatures(std::uint32_t seed = 1, bool spawning = true) : random_(seed), spawning_(spawning) {}
+    [[nodiscard]] static bool night(double dayTime) { return dayTime > 0.5; }
+    void step(const World& world, Player& player, double dt);
+    Creature& spawn(CreatureKind kind, glm::dvec3 position);
+    // Nearest creature along the player's view that is not hidden behind terrain.
+    [[nodiscard]] std::optional<CreatureHit> aim(const World& world, const Player& player, double reach) const;
+    std::string strike(const World& world, Player& player);
+    bool parry(const Player& player); // send an incoming shot where the player looks
+    std::string fireSlug(const World& world, Player& player); // consumes one iron ore
+    void burst(glm::dvec3 position, glm::vec3 color, int count, double speed, bool glowing = false);
+    void clear();
+    [[nodiscard]] std::span<const Creature> creatures() const { return creatures_; }
+    [[nodiscard]] std::span<const Projectile> projectiles() const { return projectiles_; }
+    [[nodiscard]] std::span<const Particle> particles() const { return particles_; }
+    std::vector<Projectile>& projectiles() { return projectiles_; }
+private:
+    double roll(double low, double high) { return std::uniform_real_distribution<double>(low, high)(random_); }
+    void trySpawn(const World& world, const Player& player);
+    void stepHusk(const World& world, Player& player, Creature& creature, double dt);
+    void stepEmber(const World& world, const Player& player, Creature& creature, double dt);
+    void stepProjectiles(const World& world, Player& player, double dt);
+    void stepParticles(const World& world, double dt);
+    void wound(Creature& creature, double amount, glm::dvec3 direction);
+    std::string reward(Player& player, const Creature& creature);
+    void reap();
+    std::minstd_rand random_;
+    bool spawning_;
+    double spawnTimer_ = 4.0;
+    std::vector<Creature> creatures_;
+    std::vector<Projectile> projectiles_;
+    std::vector<Particle> particles_;
+};
+} // namespace ashfall

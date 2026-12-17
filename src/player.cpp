@@ -13,21 +13,35 @@ constexpr double WalkSpeed = 4.2;
 constexpr double SprintSpeed = 6.4;
 constexpr double Gravity = 24.0;
 constexpr double JumpSpeed = 8.5;
+constexpr double SafeLanding = 13.0; // about a 3.5 block drop
+constexpr double FallDamage = 6.0;   // per unit of speed beyond a safe landing
+constexpr double RecoveryDelay = 6.0, RecoveryRate = 3.0;
 
 bool finite(glm::dvec3 v) {
     return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
 }
 
-// The displacement is bounded below one voxel by Player::step. Resolve against
+bool currentTarget(const World& world, const Player& player, const RayHit& hit) {
+    if (!world.loaded(hit.block.x, hit.block.z) || !std::isfinite(hit.distance) ||
+        hit.distance < 0.0 || hit.distance > Reach ||
+        world.block(hit.block.x, hit.block.y, hit.block.z) != hit.material) return false;
+    const auto actual = raycast(world, player.eye(), player.direction(), Reach);
+    return actual && actual->block == hit.block && actual->adjacent == hit.adjacent;
+}
+
+std::size_t slot(Block block) { return static_cast<std::size_t>(block); }
+} // namespace
+
+// The displacement is kept below one voxel by callers. Resolve against
 // every occupied cell in the proposed box so a diagonal corner cannot tunnel.
-bool moveAxis(const World& world, glm::dvec3& position, int axis, double distance) {
+bool moveBox(const World& world, glm::dvec3& position, int axis, double distance, double radius, double height) {
     if (distance == 0.0) return false;
     position[axis] += distance;
-    const glm::dvec3 minimum = position - glm::dvec3(Player::Radius, 0.0, Player::Radius);
-    const glm::dvec3 maximum = position + glm::dvec3(Player::Radius, Player::Height, Player::Radius);
+    const glm::dvec3 minimum = position - glm::dvec3(radius, 0.0, radius);
+    const glm::dvec3 maximum = position + glm::dvec3(radius, height, radius);
     const glm::ivec3 first(glm::floor(minimum + ContactEpsilon));
     const glm::ivec3 last(glm::floor(maximum - ContactEpsilon));
-    const double extent = axis == 1 ? (distance > 0.0 ? Player::Height : 0.0) : Player::Radius;
+    const double extent = axis == 1 ? (distance > 0.0 ? height : 0.0) : radius;
     bool blocked = false;
     for (int y = first.y; y <= last.y; ++y) {
         for (int z = first.z; z <= last.z; ++z) {
@@ -45,17 +59,6 @@ bool moveAxis(const World& world, glm::dvec3& position, int axis, double distanc
     }
     return blocked;
 }
-
-bool currentTarget(const World& world, const Player& player, const RayHit& hit) {
-    if (!world.loaded(hit.block.x, hit.block.z) || !std::isfinite(hit.distance) ||
-        hit.distance < 0.0 || hit.distance > Reach ||
-        world.block(hit.block.x, hit.block.y, hit.block.z) != hit.material) return false;
-    const auto actual = raycast(world, player.eye(), player.direction(), Reach);
-    return actual && actual->block == hit.block && actual->adjacent == hit.adjacent;
-}
-
-std::size_t slot(Block block) { return static_cast<std::size_t>(block); }
-} // namespace
 
 std::optional<RayHit> raycast(const World& world, glm::dvec3 origin,
                              glm::dvec3 direction, double reach) {
@@ -122,8 +125,12 @@ void Player::step(const World& world, MovementInput input, double dt) {
     const double length = glm::length(desired);
     if (length > 1.0) desired /= length;
     desired *= input.sprint ? SprintSpeed : WalkSpeed;
-    velocity_.x = desired.x;
-    velocity_.z = desired.z;
+    velocity_.x = desired.x + push_.x;
+    velocity_.z = desired.z + push_.z;
+    push_ *= std::exp(-6.0 * dt);
+    hurt_ = std::max(0.0, hurt_ - dt * 2.5);
+    sinceHurt_ += dt;
+    if (!dead() && sinceHurt_ > RecoveryDelay) heal(RecoveryRate * dt);
     if (input.jump && grounded_) velocity_.y = JumpSpeed;
     velocity_.y = std::max(velocity_.y - Gravity * dt, -50.0);
     grounded_ = false;
@@ -135,8 +142,12 @@ void Player::step(const World& world, MovementInput input, double dt) {
     for (int i = 0; i < steps; ++i) {
         for (const int axis : {0, 2, 1}) {
             const double movement = velocity_[axis] * substep;
-            if (moveAxis(world, position, axis, movement)) {
-                if (axis == 1 && movement < 0.0) grounded_ = true;
+            if (moveBox(world, position, axis, movement, Radius, Height)) {
+                if (axis == 1 && movement < 0.0) {
+                    grounded_ = true;
+                    const double excess = -velocity_.y - SafeLanding;
+                    if (excess > 0.0) damage(excess * FallDamage);
+                }
                 velocity_[axis] = 0.0;
             }
         }
@@ -231,8 +242,28 @@ float Player::miningProgress() const {
     return miningTarget_ ? std::clamp(miningTime_ / miningRequired_, 0.0F, 1.0F) : 0.0F;
 }
 
+void Player::damage(double amount, glm::dvec3 push) {
+    if (dead() || !std::isfinite(amount) || amount <= 0.0 || !finite(push)) return;
+    state_.health = std::max(0.0, state_.health - amount);
+    push_ += push;
+    hurt_ = 1.0;
+    sinceHurt_ = 0.0;
+}
+
+void Player::heal(double amount) {
+    if (dead() || !std::isfinite(amount) || amount <= 0.0) return;
+    state_.health = std::min(MaxHealth, state_.health + amount);
+}
+
+void Player::respawn(glm::dvec3 position) {
+    state_.x = position.x; state_.y = position.y; state_.z = position.z;
+    state_.health = MaxHealth;
+    resetMotion();
+}
+
 void Player::resetMotion() {
-    velocity_ = glm::dvec3(0.0);
+    velocity_ = push_ = glm::dvec3(0.0);
+    hurt_ = 0.0;
     grounded_ = false;
     miningTarget_.reset();
     miningTime_ = 0.0F;

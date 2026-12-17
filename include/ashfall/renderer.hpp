@@ -1,5 +1,5 @@
 #pragma once
-#include "ashfall/player.hpp"
+#include "ashfall/creatures.hpp"
 #include <memory>
 #include <span>
 #include <string>
@@ -12,6 +12,8 @@ struct HudState {
     WorldStats world;
     std::string message;
     std::optional<RayHit> target;
+    std::string_view enemy; // creature under the crosshair, empty when none
+    float enemyHealth = 0.0F; // fraction
     bool paused = false, help = true, debug = false;
     int radius = 4;
 };
@@ -28,7 +30,8 @@ public:
     Renderer(const Renderer&) = delete;
     Renderer& operator=(const Renderer&) = delete;
     void sync(std::vector<MeshUpdate> updates, std::span<const ChunkPos> resident);
-    void draw(const Player& player, int width, int height, const RenderStyle& style, const HudState& hud);
+    void draw(const Player& player, int width, int height, const RenderStyle& style, const HudState& hud,
+              const Creatures* creatures = nullptr);
     [[nodiscard]] RenderStats stats() const;
 private:
     struct Impl;

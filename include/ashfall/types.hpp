@@ -86,6 +86,7 @@ struct PlayerState {
     float yaw = -90.0F, pitch = 0.0F;
     Inventory inventory{};
     int selected = 0;
+    double health = 100.0; // zero means waiting to respawn
     double dayTime = 0.28; // normalized day, persisted with the player
 };
 } // namespace ashfall

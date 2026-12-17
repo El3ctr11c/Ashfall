@@ -165,6 +165,41 @@ void main() {
     color = vec4(c, 1.0);
 }
 )GLSL";
+// Creatures and debris: flat-shaded color, with vertices snapped to a coarse screen
+// grid for the unstable PS1 look. Safe here because these meshes are closed.
+constexpr const char* ModelVertexShader = R"GLSL(#version 140
+in vec3 aPosition;
+in vec4 aDetail; // color, then shade; negative shade marks a glowing surface
+uniform mat4 uViewProjection;
+uniform vec3 uEye;
+uniform vec2 uSnap;
+out vec3 vColor;
+out vec3 vRelative;
+flat out float vShade;
+void main() {
+    vColor = aDetail.rgb;
+    vShade = aDetail.a;
+    vRelative = aPosition - uEye;
+    vec4 clip = uViewProjection * vec4(aPosition, 1.0);
+    if (clip.w > 0.2) clip.xy = floor(clip.xy / clip.w * uSnap + 0.5) / uSnap * clip.w;
+    gl_Position = clip;
+}
+)GLSL";
+constexpr const char* ModelFragment = "#version 140\n" ASHFALL_SKY_GRADIENT R"GLSL(
+uniform float uDaylight;
+uniform vec2 uFogRange;
+in vec3 vColor;
+in vec3 vRelative;
+flat in float vShade;
+out vec4 color;
+void main() {
+    vec3 light = mix(vec3(0.36, 0.33, 0.46), vec3(1.16, 1.02, 0.90), clamp(vShade, 0.0, 1.0)) * uDaylight;
+    float distance = length(vRelative);
+    float fog = smoothstep(uFogRange.x, uFogRange.y, distance);
+    vec3 lit = vShade < 0.0 ? vColor : vColor * light;
+    color = vec4(mix(lit, skyGradient(vRelative / max(distance, 0.001)), fog), 1.0);
+}
+)GLSL";
 constexpr const char* UiVertex = R"GLSL(#version 140
 in vec2 aPosition;
 in vec4 aDetail;
@@ -303,6 +338,81 @@ std::vector<std::uint8_t> tilePixels() {
     }
     return pixels;
 }
+struct ModelVertex { glm::vec3 position; glm::vec3 color; float shade; };
+// Placeholder creatures are assembled from tapered boxes until authored models exist.
+struct ModelBuilder {
+    std::vector<ModelVertex>& out;
+    // `taper` scales the top face: 1 is a box, 0 is a spike.
+    void box(const glm::mat4& transform, glm::vec3 lo, glm::vec3 hi, float taper, glm::vec3 color, bool glow = false) {
+        const glm::vec3 middle = (lo + hi) * 0.5F;
+        std::array<glm::vec3, 8> corners{};
+        for (int i = 0; i < 8; ++i) {
+            const float scale = i & 2 ? taper : 1.0F;
+            const glm::vec3 p{middle.x + ((i & 1 ? hi.x : lo.x) - middle.x) * scale, i & 2 ? hi.y : lo.y,
+                              middle.z + ((i & 4 ? hi.z : lo.z) - middle.z) * scale};
+            corners[static_cast<std::size_t>(i)] = glm::vec3(transform * glm::vec4(p, 1.0F));
+        }
+        const glm::vec3 center = glm::vec3(transform * glm::vec4(middle, 1.0F));
+        static constexpr std::array<std::array<std::size_t, 4>, 6> Faces = {{
+            {0,2,6,4}, {1,5,7,3}, {0,4,5,1}, {2,3,7,6}, {0,1,3,2}, {4,6,7,5}}};
+        for (const auto& face : Faces) {
+            const glm::vec3 a = corners[face[0]], b = corners[face[1]], c = corners[face[2]], d = corners[face[3]];
+            // Diagonals stay valid even when tapering collapses an edge.
+            glm::vec3 normal = glm::cross(c - a, d - b);
+            const float length = glm::length(normal);
+            if (length < 1.0e-9F) continue;
+            normal /= length;
+            const bool outward = glm::dot(normal, (a + b + c + d) * 0.25F - center) >= 0.0F;
+            if (!outward) normal = -normal;
+            const float shade = glow ? -1.0F : std::clamp(0.45F + 0.60F * glm::dot(normal, glm::vec3(0.37F, 0.89F, 0.26F)), 0.0F, 1.0F);
+            const std::array<glm::vec3, 6> order = outward ? std::array<glm::vec3, 6>{a, b, c, a, c, d}
+                                                           : std::array<glm::vec3, 6>{a, c, b, a, d, c};
+            for (const auto& p : order) out.push_back({p, color, shade});
+        }
+    }
+    void creature(const Creature& c, glm::vec3 base) {
+        const bool flash = c.hurt > 0.0;
+        const auto tint = [flash](glm::vec3 color) { return flash ? glm::vec3(1.0F, 0.92F, 0.88F) : color; };
+        // Model space faces +X, matching the creature's yaw.
+        const glm::mat4 root = glm::rotate(glm::translate(glm::mat4(1.0F), base), -static_cast<float>(c.yaw), glm::vec3(0, 1, 0));
+        const auto joint = [](const glm::mat4& parent, glm::vec3 at, float angle) {
+            return glm::rotate(glm::translate(parent, at), angle, glm::vec3(0, 0, 1));
+        };
+        if (c.kind == CreatureKind::Husk) {
+            const glm::vec3 flesh = tint({0.60F, 0.50F, 0.45F}), gore = tint({0.45F, 0.05F, 0.05F}), bone = tint({0.80F, 0.76F, 0.66F});
+            const float swing = std::sin(static_cast<float>(c.stride) * 3.2F) * 0.65F;
+            const float attack = c.windup > 0.0 ? 2.5F : 1.15F; // arms rise before a hit
+            for (const float side : {-1.0F, 1.0F}) {
+                const auto leg = joint(root, {0, 0.85F, side * 0.14F}, swing * side);
+                box(leg, {-0.09F, -0.85F, -0.09F}, {0.09F, 0.05F, 0.09F}, 1.35F, flesh, flash);
+                const auto arm = joint(root, {0.08F, 1.45F, side * 0.33F}, attack - swing * side * 0.25F);
+                box(arm, {-0.07F, -0.72F, -0.07F}, {0.07F, 0.06F, 0.07F}, 1.2F, flesh, flash);
+                box(arm, {-0.09F, -0.95F, -0.08F}, {0.09F, -0.70F, 0.08F}, 1.2F, gore, flash); // bloody claws
+            }
+            const auto torso = joint(root, {0, 0.80F, 0}, -0.22F);
+            box(torso, {-0.13F, 0.0F, -0.17F}, {0.13F, 0.75F, 0.17F}, 1.65F, flesh, flash);
+            box(torso, {0.12F, 0.25F, -0.09F}, {0.21F, 0.56F, 0.09F}, 1.0F, gore, flash); // open chest
+            const auto head = joint(torso, {0.06F, 0.74F, 0}, 0.14F);
+            box(head, {-0.15F, 0.0F, -0.14F}, {0.19F, 0.33F, 0.14F}, 0.82F, bone, flash);
+            for (const float side : {-1.0F, 1.0F}) {
+                box(head, {0.14F, 0.14F, side * 0.07F - 0.035F}, {0.20F, 0.20F, side * 0.07F + 0.035F}, 1.0F, {1.0F, 0.18F, 0.06F}, true);
+                box(head, {-0.10F, 0.28F, side * 0.13F - 0.035F}, {-0.01F, 0.56F, side * 0.13F + 0.035F}, 0.1F, bone, flash);
+            }
+        } else {
+            const float bob = std::sin(static_cast<float>(c.stride) * 2.4F) * 0.08F;
+            const bool charging = c.windup > 0.0;
+            const auto body = glm::translate(root, {0, 0.40F + bob, 0});
+            const glm::vec3 iron = tint({0.22F, 0.20F, 0.24F});
+            const float heat = charging ? 0.27F : 0.18F; // the core swells before a shot
+            box(body, {-heat, -heat, -heat}, {heat, heat, heat}, 1.0F, charging ? glm::vec3(1.0F, 0.95F, 0.75F) : glm::vec3(1.0F, 0.45F, 0.08F), true);
+            box(body, {-0.27F, 0.20F, -0.27F}, {0.27F, 0.46F, 0.27F}, 0.25F, iron, flash);
+            for (int i = 0; i < 4; ++i) { // slowly turning shards form a broken cage
+                const auto shard = glm::rotate(body, static_cast<float>(c.stride) * 1.3F + static_cast<float>(i) * 1.5708F, glm::vec3(0, 1, 0));
+                box(shard, {0.30F, -0.42F, -0.07F}, {0.40F, 0.16F, 0.07F}, 0.5F, iron, flash);
+            }
+        }
+    }
+};
 struct UiVertexData { float x, y, r, g, b, a; };
 constexpr glm::vec4 Ink{0.96F, 0.95F, 0.93F, 1.0F};
 constexpr glm::vec4 Muted{0.62F, 0.57F, 0.57F, 1.0F};
@@ -323,20 +433,24 @@ bool visible(const std::array<glm::vec4,6>& frustum, glm::vec3 lo, glm::vec3 hi)
 }
 
 struct Renderer::Impl {
-    GLuint terrainProgram{}, skyProgram{}, postProgram{}, uiProgram{}, lineProgram{}, tiles{};
+    GLuint terrainProgram{}, skyProgram{}, postProgram{}, uiProgram{}, lineProgram{}, modelProgram{}, tiles{};
     GLuint framebuffer{}, colorTexture{}, depthBuffer{};
-    GLuint uiVao{}, uiVbo{}, lineVao{}, lineVbo{}, screenVao{};
+    GLuint uiVao{}, uiVbo{}, lineVao{}, lineVbo{}, screenVao{}, modelVao{}, modelVbo{};
     int sceneWidth{}, sceneHeight{};
     GLint vpLocation{}, offsetLocation{}, eyeLocation{}, horizonLocation{}, zenithLocation{}, dayLocation{}, rangeLocation{};
     GLint skyInverseLocation{}, skySunLocation{}, skyHorizonLocation{}, skyZenithLocation{};
+    GLint modelVpLocation{}, modelEyeLocation{}, modelSnapLocation{}, modelDayLocation{}, modelRangeLocation{};
+    GLint modelHorizonLocation{}, modelZenithLocation{};
     GLint postLevelsLocation{}, postDitherLocation{};
     GLint uiSizeLocation{}, lineVpLocation{};
     std::unordered_map<ChunkPos, GpuMesh, ChunkHash> meshes;
     std::vector<UiVertexData> ui;
+    std::vector<ModelVertex> models;
     RenderStats statistics;
 
     ~Impl() {
         glDeleteProgram(terrainProgram); glDeleteProgram(uiProgram); glDeleteProgram(lineProgram);
+        glDeleteProgram(modelProgram); glDeleteBuffers(1,&modelVbo); glDeleteVertexArrays(1,&modelVao);
         glDeleteProgram(skyProgram); glDeleteProgram(postProgram); glDeleteVertexArrays(1,&screenVao);
         glDeleteTextures(1,&tiles); glDeleteTextures(1,&colorTexture);
         glDeleteRenderbuffers(1,&depthBuffer); glDeleteFramebuffers(1,&framebuffer);
@@ -345,6 +459,14 @@ struct Renderer::Impl {
     }
     void initialize() {
         terrainProgram = program(WorldVertex, WorldFragment);
+        modelProgram = program(ModelVertexShader, ModelFragment);
+        modelVpLocation = glGetUniformLocation(modelProgram,"uViewProjection");
+        modelEyeLocation = glGetUniformLocation(modelProgram,"uEye");
+        modelSnapLocation = glGetUniformLocation(modelProgram,"uSnap");
+        modelDayLocation = glGetUniformLocation(modelProgram,"uDaylight");
+        modelRangeLocation = glGetUniformLocation(modelProgram,"uFogRange");
+        modelHorizonLocation = glGetUniformLocation(modelProgram,"uHorizon");
+        modelZenithLocation = glGetUniformLocation(modelProgram,"uZenith");
         skyProgram = program(ScreenVertex, SkyFragment);
         postProgram = program(ScreenVertex, PostFragment);
         uiProgram = program(UiVertex, UiFragment);
@@ -386,6 +508,11 @@ struct Renderer::Impl {
         glBindVertexArray(lineVao); glBindBuffer(GL_ARRAY_BUFFER,lineVbo);
         glEnableVertexAttribArray(0);
         glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,sizeof(glm::vec3),nullptr);
+        glGenVertexArrays(1,&modelVao); glGenBuffers(1,&modelVbo);
+        glBindVertexArray(modelVao); glBindBuffer(GL_ARRAY_BUFFER,modelVbo);
+        glEnableVertexAttribArray(0); glEnableVertexAttribArray(1);
+        glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,sizeof(ModelVertex),nullptr);
+        glVertexAttribPointer(1,4,GL_FLOAT,GL_FALSE,sizeof(ModelVertex),reinterpret_cast<void*>(3*sizeof(float)));
         glGenVertexArrays(1,&screenVao);
         glGenFramebuffers(1,&framebuffer); glGenTextures(1,&colorTexture);
         glGenRenderbuffers(1,&depthBuffer);
@@ -438,6 +565,18 @@ struct Renderer::Impl {
         glBufferData(GL_ARRAY_BUFFER,sizeof(lines),lines.data(),GL_STREAM_DRAW);
         glDrawArrays(GL_LINES,0,24);
     }
+    void buildModels(const Creatures& scene,glm::dvec3 origin) {
+        models.clear();
+        ModelBuilder builder{models};
+        for(const auto& c:scene.creatures()) builder.creature(c,glm::vec3(c.position-origin));
+        for(const auto& shot:scene.projectiles()) {
+            const auto at=glm::translate(glm::mat4(1.0F),glm::vec3(shot.position-origin));
+            const auto spun=glm::rotate(at,static_cast<float>(shot.life)*9.0F,glm::normalize(glm::vec3(1,2,0.5F)));
+            builder.box(spun,glm::vec3(-0.17F),glm::vec3(0.17F),1.0F,shot.reflected?glm::vec3(1.0F,0.97F,0.85F):glm::vec3(1.0F,0.42F,0.08F),true);
+        }
+        for(const auto& p:scene.particles())
+            builder.box(glm::translate(glm::mat4(1.0F),glm::vec3(p.position-origin)),glm::vec3(-p.size),glm::vec3(p.size),1.0F,p.color,p.glowing);
+    }
     void hud(const Player& player,int width,int height,const HudState& state) {
         ui.clear();
         // One UI unit is one window pixel: fractional scaling drops bitmap font rows.
@@ -450,16 +589,18 @@ struct Renderer::Impl {
         const float fpsWidth=static_cast<float>(std::string_view(buffer).size())*12+26;
         rect(w-20-fpsWidth,20,fpsWidth,44,Panel); text(w-6-fpsWidth,34,buffer,2,state.fps>=58?Ink:Accent);
         if(state.help && !state.paused) {
-            rect(20,106,284,128,Panel);
+            rect(20,106,284,164,Panel);
             text(34,120,"FIELD GUIDE",2,Accent);
             text(34,147,"WASD MOVE  /  MOUSE LOOK",1.5F);
             text(34,165,"SPACE JUMP  /  SHIFT SPRINT",1.5F);
             text(34,183,"HOLD LMB MINE  /  RMB BUILD",1.5F);
-            text(34,201,"1-9 SELECT  /  F1 HIDE GUIDE",1.5F);
+            text(34,201,"LMB STRIKE  /  PARRY SHOTS",1.5F);
+            text(34,219,"F FIRE 1 IRON ORE",1.5F);
+            text(34,237,"1-9 SELECT  /  F1 HIDE GUIDE",1.5F);
         }
         if(state.debug) {
-            rect(20,state.help?248:106,370,103,Panel);
-            const float y=state.help?260.0F:118.0F;
+            rect(20,state.help?284:106,370,103,Panel);
+            const float y=state.help?296.0F:118.0F;
             std::snprintf(buffer,sizeof(buffer),"XYZ %.1F %.1F %.1F",player.state().x,player.state().y,player.state().z);
             text(32,y,buffer,1.5F);
             std::snprintf(buffer,sizeof(buffer),"CHUNKS %zu  JOBS %zu  EDITS %zu",state.world.resident,state.world.pending,state.world.dirtyEdits);
@@ -471,6 +612,10 @@ struct Renderer::Impl {
         }
         const float slot=62,gap=5,total=9*slot+8*gap,left=(w-total)/2,top=h-91;
         rect(left-10,top-10,total+20,82,Panel);
+        const float health=static_cast<float>(std::clamp(player.state().health/Player::MaxHealth,0.0,1.0));
+        rect(left-10,top-32,total+20,20,Panel);
+        rect(left-8,top-30,(total+16)*health,16,health>0.3F?glm::vec4(0.78F,0.06F,0.05F,1):Accent);
+        text(left-2,top-29,"HP "+std::to_string(static_cast<int>(std::ceil(player.state().health))),2,Ink);
         for(int i=0;i<9;++i) {
             const float x=left+i*(slot+gap);
             const bool selected=i==player.state().selected;
@@ -485,15 +630,18 @@ struct Renderer::Impl {
             centered(x+slot/2,top+44,count>999?"999+":std::to_string(count),1.5F,count?Ink:Muted);
         }
         const Block selected=Hotbar[static_cast<std::size_t>(player.state().selected)];
-        centered(w/2,top-32,info(selected).name,2,Ink);
-        const float hintY=w>=1190?h-22:h-113; // clear of the hotbar in narrow windows
-        text(20,hintY,"R  LOG > 4 PLANKS    G  2 SAND + ORE > GLASS",1,Muted);
+        centered(w/2,top-54,info(selected).name,2,Ink);
+        const float hintY=w>=1190?h-22:h-139; // clear of the hotbar in narrow windows
+        text(20,hintY,"R  LOG > 4 PLANKS    G  2 SAND + ORE > GLASS",1,Ink);
         const std::string right="F5 SAVE  /  F9 RELOAD  /  ESC PAUSE";
-        text(w-static_cast<float>(right.size())*6-20,hintY,right,1,Muted);
-        if(!state.paused) {
+        text(w-static_cast<float>(right.size())*6-20,hintY,right,1,Ink);
+        if(!state.paused && !player.dead()) {
             rect(w/2-6,h/2,4,1,Ink); rect(w/2+3,h/2,4,1,Ink);
             rect(w/2,h/2-6,1,4,Ink); rect(w/2,h/2+3,1,4,Ink);
-            if(state.target) {
+            if(!state.enemy.empty()) {
+                centered(w/2,h/2+26,state.enemy,1.5F,Accent);
+                rect(w/2-42,h/2+45,84,4,Panel); rect(w/2-42,h/2+45,84*state.enemyHealth,4,Accent);
+            } else if(state.target) {
                 centered(w/2,h/2+26,info(state.target->material).name,1.5F);
                 if(player.miningProgress()>0) {
                     rect(w/2-42,h/2+45,84,4,Panel);
@@ -503,8 +651,15 @@ struct Renderer::Impl {
         }
         if(!state.message.empty()) {
             const float length=std::min(static_cast<float>(state.message.size())*9.0F,w-60);
-            rect((w-length)/2-12,h-155,length+24,29,Panel);
-            centered(w/2,h-146,state.message,1.5F,Accent);
+            rect((w-length)/2-12,h-182,length+24,29,Panel);
+            centered(w/2,h-173,state.message,1.5F,Accent);
+        }
+        if(player.hurtFlash()>0) rect(0,0,w,h,glm::vec4(0.75F,0.0F,0.0F,0.38F*player.hurtFlash()));
+        if(player.dead() && !state.paused) {
+            rect(0,0,w,h,glm::vec4(0.16F,0.0F,0.0F,0.72F));
+            centered(w/2,h/2-50,"YOU ARE DEAD",5,Accent);
+            centered(w/2,h/2+14,"SPACE   RISE AGAIN",2);
+            centered(w/2,h/2+44,"YOU KEEP WHAT YOU CARRIED",1.5F,Muted);
         }
         if(state.paused) {
             rect(0,0,w,h,glm::vec4(0.05F,0.0F,0.005F,0.66F));
@@ -532,7 +687,7 @@ void Renderer::sync(std::vector<MeshUpdate> updates,std::span<const ChunkPos> re
     std::erase_if(impl_->meshes,[&](const auto& pair){return !keep.contains(pair.first);});
     for(auto& update:updates) if(keep.contains(update.pos)) impl_->meshes[update.pos].upload(update.mesh);
 }
-void Renderer::draw(const Player& player,int width,int height,const RenderStyle& style,const HudState& hud) {
+void Renderer::draw(const Player& player,int width,int height,const RenderStyle& style,const HudState& hud,const Creatures* creatures) {
     if(width<=0||height<=0) return;
     auto& r=*impl_;
     r.resize(std::max(1,static_cast<int>(width*style.scale)),std::max(1,static_cast<int>(height*style.scale)));
@@ -579,6 +734,20 @@ void Renderer::draw(const Player& player,int width,int height,const RenderStyle&
         glUniform3fv(r.offsetLocation,1,glm::value_ptr(offset)); glBindVertexArray(draw.mesh->vao);
         glDrawElements(GL_TRIANGLES,draw.mesh->count,GL_UNSIGNED_INT,nullptr);
         ++r.statistics.drawCalls; r.statistics.triangles+=static_cast<std::size_t>(draw.mesh->count)/3;
+    }
+    if(creatures) r.buildModels(*creatures,worldOrigin);
+    else r.models.clear();
+    if(!r.models.empty()) {
+        glUseProgram(r.modelProgram); glBindVertexArray(r.modelVao); glBindBuffer(GL_ARRAY_BUFFER,r.modelVbo);
+        glBufferData(GL_ARRAY_BUFFER,static_cast<GLsizeiptr>(r.models.size()*sizeof(ModelVertex)),r.models.data(),GL_STREAM_DRAW);
+        glUniformMatrix4fv(r.modelVpLocation,1,GL_FALSE,glm::value_ptr(vp));
+        glUniform3fv(r.modelEyeLocation,1,glm::value_ptr(localEye));
+        glUniform2f(r.modelSnapLocation,r.sceneWidth*0.25F,r.sceneHeight*0.25F); // two scene pixels
+        glUniform1f(r.modelDayLocation,daylight);
+        glUniform2f(r.modelRangeLocation,hud.radius*ChunkSize*0.55F,static_cast<float>(hud.radius*ChunkSize));
+        glUniform3fv(r.modelHorizonLocation,1,glm::value_ptr(horizon)); glUniform3fv(r.modelZenithLocation,1,glm::value_ptr(zenith));
+        glDrawArrays(GL_TRIANGLES,0,static_cast<GLsizei>(r.models.size()));
+        ++r.statistics.drawCalls; r.statistics.triangles+=r.models.size()/3;
     }
     // Sky last: terrain depth rejects hidden pixels before the costlier noise runs.
     const auto inverseView=glm::inverse(projection*glm::mat4(glm::mat3(view)));

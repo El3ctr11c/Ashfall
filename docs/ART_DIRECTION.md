@@ -13,9 +13,11 @@ The visual target is inspired by ULTRAKILL: chunky low-resolution 3D, crushed co
 | Burning sky | `SkyFragment` | Gradient, sun, and thresholded smoke. Terrain fog shares the gradient. |
 | Grimy tiles | `tilePixels()` | Generated 16×16 textures. Base colors are in the `Blocks` table in `src/terrain.cpp`. |
 
-Terrain has no PS1-style vertex wobble. Greedy meshing creates T-junctions where large quads meet smaller ones, and snapping those vertices would open visible cracks. The effect suits closed character meshes and belongs in the model shader when one exists.
+Creatures and debris use PS1-style vertex wobble, snapping to a grid of two scene pixels. Terrain does not: greedy meshing creates T-junctions where large quads meet smaller ones, and snapping those vertices would open visible cracks.
 
 ## Character models (not implemented yet)
+
+The Husk and Ember are placeholders assembled from tapered boxes in `ModelBuilder::creature` in `src/renderer.cpp`, and are animated in code. Authored models should replace that function. Collision sizes live in `info(CreatureKind)` in `src/creatures.cpp`: the Husk is 0.7 wide and 1.9 tall, the Ember 0.8 by 0.8.
 
 The game has no model loader, skinning, or animation. The plan is to keep `.blend` files as sources and export them to glTF binary (`.glb`), which carries the mesh, skeleton, clips, and textures together.
 
@@ -26,4 +28,4 @@ Starting guidelines for models, to be revised against the first real file:
 - **Geometry:** roughly 500–2,000 triangles, with strong silhouettes and visible facets.
 - **Textures:** one 64×64 to 256×256 image per character, painted with hard pixels. Bake any procedural materials, because shader node setups do not export.
 - **Rig:** one armature, at most 4 bone influences per vertex, and ideally 40 bones or fewer.
-- **Animation:** one named action per clip, such as `idle`, `walk`, `attack`, and `death`.
+- **Animation:** one named action per clip, such as `idle`, `walk`, `attack`, and `death`. The Husk raises its arms for 0.35 seconds before hitting, so its attack clip should land at that moment.

@@ -10,6 +10,7 @@ struct Config {
     int colorLevels = 20; // per channel; zero disables reduction
     bool dither = true;
     bool vsync = true;
+    bool creatures = true; // false keeps the world peaceful
     double sensitivity = 0.10;
     double autosaveSeconds = 30.0;
     double dayLengthSeconds = 1200.0;

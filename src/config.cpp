@@ -61,6 +61,7 @@ Config Config::load(const std::filesystem::path& path, bool required) {
                 if (c.colorLevels == 1) throw std::runtime_error("color_levels must be 0 (off) or 2-64");
             }
             else if (key == "dither") c.dither = boolean(value);
+            else if (key == "creatures") c.creatures = boolean(value);
             else if (key == "vsync") c.vsync = boolean(value);
             else if (key == "sensitivity") c.sensitivity = number(value, 0.01, 1.0);
             else if (key == "autosave_seconds") c.autosaveSeconds = number(value, 5, 600);

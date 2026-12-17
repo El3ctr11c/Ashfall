@@ -1,6 +1,7 @@
 #include "ashfall/world.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -323,7 +324,9 @@ bool World::setBlock(BlockPos pos, Block block) {
             entry.needsMesh = true;
             if (!entry.data) continue;
             // Workers only read snapshots. Clone when one still owns this data.
-            if (!entry.data.unique()) entry.data = std::make_shared<ChunkData>(*entry.data);
+            if (entry.data.use_count() != 1) entry.data = std::make_shared<ChunkData>(*entry.data);
+            // use_count() is a relaxed load; pair with the worker's final release.
+            else std::atomic_thread_fence(std::memory_order_acquire);
             entry.data->set(pos.x - neighbor.x * ChunkSize, pos.y,
                             pos.z - neighbor.z * ChunkSize, block);
         }
