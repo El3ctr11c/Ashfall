@@ -23,14 +23,14 @@ It finds `config/t420.cfg` and the character models from any folder, but `saves/
 | Input | Action |
 | --- | --- |
 | WASD, mouse, Space, Shift | Move, look, jump, sprint |
-| Left mouse (hold) | Dig, or strike a creature in reach |
-| Left mouse (click) | Parry a close fireball, or pack up a beacon |
-| Right mouse | Use the selected tool |
-| 1–5, wheel | Raise ground, flatten, place beacon, throw charge, use medkit |
+| Q | Switch between tools and guns |
+| 1–5, wheel | Pick a tool (raise ground, flatten, place beacon, throw charge, use medkit) or a gun |
+| Left mouse | With a tool: dig, strike a creature in reach, or pack up a beacon. With a gun: fire |
+| Right mouse | Use the selected tool, or the gun's second trick |
+| F | Punch, or parry a close fireball |
 | E | Search a wreck, scrap heap, machine, or crystal |
-| Tab or I | Inventory and workbench; click or press 1–6 to build |
+| Tab or I | Inventory and workbench; click or press a number to build, Q to switch between gear and guns |
 | [ and ] | Brush size |
-| F | Fire one iron as a long-range shot |
 | R / G | Quickly build a beacon / a charge |
 | V / C | Cycle far, close, and first-person view / change character |
 | F1 / F3 | Toggle guide / performance details |
@@ -43,7 +43,7 @@ People lived here once. What is left of them:
 
 - **Ruined cities:** streets of broken buildings, towers, rubble, and burnt-out cars. Buildings have floors and ramps inside.
 - **Burnt forests:** charred trees, shell craters, winding trenches with sandbags and wire, and concrete bunkers.
-- **Lone ruins:** stone towers and broken colonnades scattered through the wilderness.
+- **Lone ruins:** concrete towers and broken colonnades scattered through the wilderness.
 
 Everything that is part of a ruin can be dug through or blown up.
 
@@ -57,6 +57,20 @@ Everything that is part of a ruin can be dug through or blown up.
 | Thrusters | 8 scrap, 6 electronics, 3 crystal | Jump again in midair |
 
 Scrap comes from wrecks, scrap heaps, and rusted rubble. Electronics come mostly from machines inside ruins.
+
+## Guns
+
+You start with the revolver and build the rest. Each gun recovers on its own, so switching beats waiting. Killing something up close heals you.
+
+| Gun | Cost | Left mouse | Right mouse |
+| --- | --- | --- | --- |
+| Revolver | Starting gun | Precise shot, double damage to the head. No ammunition needed | Toss a coin. Shoot it, and the shot doubles and finds a target |
+| Shotgun | 8 scrap, 6 iron | Twelve pellets. Four shots per iron | Lob an explosive (1 iron) |
+| Nailgun | 10 scrap, 3 electronics, 6 iron | Stream of nails. Twenty per iron | Wide burst (1 iron) |
+| Railgun | 12 scrap, 8 electronics, 8 crystal | Pierces every creature in line and bores into the ground. Recharges in 6 seconds | Zoom |
+| Rocket launcher | 14 scrap, 5 electronics, 10 iron | Explosive rocket (1 iron) | Hold to stop rockets in midair |
+
+Shooting a rocket or a thrown charge sets it off early. A rocket at your own feet hurts a little and throws you into the air.
 
 ## Survival
 
@@ -86,7 +100,7 @@ The mouse orbits the camera, so you can look at your character from any side. Th
 
 Settings are in `config/t420.cfg`. Useful ones: `creatures = false` for peaceful digging, `render_scale`, `color_levels`, and `dither` for the retro look, and `view_radius` for distance. `./build/ashfall --help` lists the command-line options.
 
-Worlds are saved to `saves/frontier.sqlite3`. Worlds from before the ruins were added are upgraded when opened: land you had already dug in stays as it was, ruins appear around it, and the original is kept beside the save as `.v3-backup`. Worlds from the earlier block-based version cannot be opened; the game refuses them without changing the file.
+Worlds are saved to `saves/frontier.sqlite3`. Worlds from before the ruins were added are upgraded when opened: land you had already dug in stays as it was, ruins appear around it, and the original is kept beside the save as `.v3-backup`. Worlds from before the guns gain a revolver and leave a `.v4-backup`. Worlds from the earlier block-based version cannot be opened; the game refuses them without changing the file.
 
 ## Tests
 

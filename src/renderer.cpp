@@ -600,6 +600,67 @@ struct ModelBuilder {
         }
         box(along, {-0.022F, 0.40F, -0.022F}, {0.022F, 0.46F, 0.022F}, 1.0F, working ? glm::vec3(1.0F, 0.85F, 0.55F) : glm::vec3(0.75F, 0.20F, 0.10F), true);
     }
+    // Held the same way as the tool. The muzzle sits at the far end of +Y.
+    void gun(glm::mat4 hand, Tool which, float recoil, bool flash, float ready, double time) {
+        const glm::vec3 steel{0.58F, 0.58F, 0.63F}, dark{0.17F, 0.16F, 0.20F}, grip{0.34F, 0.17F, 0.12F}, red{0.78F, 0.12F, 0.09F};
+        hand = glm::rotate(glm::translate(hand, glm::vec3(0, recoil * 0.03F, recoil * 0.10F)), recoil * 0.30F, glm::vec3(1, 0, 0));
+        const auto along = glm::rotate(hand, -1.5708F, glm::vec3(1, 0, 0));
+        const auto handle = glm::rotate(glm::translate(hand, glm::vec3(0, -0.02F, 0.02F)), 0.30F, glm::vec3(1, 0, 0));
+        box(handle, {-0.028F, -0.20F, -0.03F}, {0.028F, 0.0F, 0.045F}, 0.85F, grip);
+        float muzzle = 0.5F, size = 0.06F;
+        glm::vec3 fire{1.0F, 0.80F, 0.40F};
+        switch (which) {
+        case Tool::Revolver:
+            box(along, {-0.034F, -0.06F, -0.045F}, {0.034F, 0.14F, 0.050F}, 0.95F, steel);
+            for (int i = 0; i < 3; ++i) // the cylinder turns as it recovers
+                box(glm::rotate(along, (static_cast<float>(i) + ready * 1.0F) * 1.0472F, glm::vec3(0, 1, 0)), {-0.058F, 0.0F, -0.026F}, {0.058F, 0.11F, 0.026F}, 1.0F, dark);
+            box(along, {-0.022F, 0.13F, 0.004F}, {0.022F, 0.46F, 0.046F}, 0.9F, steel);
+            box(along, {-0.016F, 0.13F, -0.030F}, {0.016F, 0.36F, 0.002F}, 0.8F, dark);
+            box(along, {-0.006F, 0.41F, 0.044F}, {0.006F, 0.45F, 0.068F}, 0.7F, red);
+            muzzle = 0.47F;
+            break;
+        case Tool::Shotgun:
+            box(along, {-0.042F, -0.16F, -0.055F}, {0.042F, 0.16F, 0.050F}, 0.95F, dark);
+            for (const float side : {-0.026F, 0.026F}) box(along, {side - 0.024F, 0.14F, 0.0F}, {side + 0.024F, 0.60F, 0.048F}, 0.95F, steel);
+            { const float pump = ready < 0.6F ? std::sin(ready / 0.6F * 3.1416F) * 0.12F : 0.0F; // racked after each shot
+              box(along, {-0.046F, 0.30F - pump, -0.055F}, {0.046F, 0.46F - pump, 0.002F}, 0.92F, grip); }
+            box(along, {-0.044F, 0.05F, 0.046F}, {0.044F, 0.11F, 0.058F}, 1.0F, red);
+            muzzle = 0.61F; size = 0.13F;
+            break;
+        case Tool::Nailgun:
+            box(along, {-0.065F, -0.12F, -0.060F}, {0.065F, 0.20F, 0.060F}, 0.9F, {0.72F, 0.55F, 0.16F});
+            box(along, {-0.050F, -0.08F, -0.20F}, {0.050F, 0.06F, -0.05F}, 0.9F, dark);
+            for (int i = 0; i < 4; ++i)
+                box(glm::rotate(along, static_cast<float>(i) * 1.5708F + static_cast<float>(recoil > 0.02F ? std::fmod(time * 22.0, 6.2832) : 0.0), glm::vec3(0, 1, 0)), {0.018F, 0.18F, -0.012F}, {0.042F, 0.46F, 0.012F}, 1.0F, steel);
+            muzzle = 0.47F; size = 0.05F;
+            break;
+        case Tool::Railgun:
+            box(along, {-0.050F, -0.20F, -0.060F}, {0.050F, 0.18F, 0.055F}, 0.95F, dark);
+            for (const float side : {-0.042F, 0.042F}) box(along, {side - 0.014F, 0.10F, -0.035F}, {side + 0.014F, 0.74F, 0.035F}, 0.8F, steel);
+            for (int i = 0; i < 5; ++i) { // coils light one by one while it charges
+                const bool lit = ready * 5.0F >= static_cast<float>(i) + 0.99F;
+                box(along, {-0.020F, 0.20F + 0.10F * static_cast<float>(i), -0.020F}, {0.020F, 0.25F + 0.10F * static_cast<float>(i), 0.020F}, 1.0F, lit ? glm::vec3(0.45F, 0.90F, 1.0F) : glm::vec3(0.12F, 0.16F, 0.20F), lit);
+            }
+            box(along, {-0.020F, -0.06F, 0.055F}, {0.020F, 0.12F, 0.095F}, 1.0F, steel);
+            muzzle = 0.76F; size = 0.12F; fire = {0.45F, 0.85F, 1.0F};
+            break;
+        case Tool::Launcher:
+            box(along, {-0.075F, -0.26F, -0.050F}, {0.075F, 0.46F, 0.100F}, 1.0F, {0.30F, 0.33F, 0.27F});
+            box(along, {-0.092F, 0.40F, -0.067F}, {0.092F, 0.54F, 0.117F}, 1.0F, dark);
+            box(along, {-0.090F, -0.36F, -0.065F}, {0.090F, -0.24F, 0.115F}, 0.8F, dark);
+            box(along, {-0.078F, 0.10F, -0.053F}, {0.078F, 0.15F, 0.103F}, 1.0F, red);
+            box(along, {0.075F, 0.02F, 0.06F}, {0.115F, 0.14F, 0.13F}, 1.0F, steel);
+            if (ready >= 0.99F) box(along, {-0.045F, 0.46F, -0.020F}, {0.045F, 0.60F, 0.070F}, 0.1F, red);
+            muzzle = 0.58F; size = 0.16F;
+            break;
+        default: break;
+        }
+        if (flash) for (int i = 0; i < 3; ++i) { // crossed spikes
+            const auto spike = glm::rotate(glm::translate(along, glm::vec3(0, muzzle, 0.02F)), static_cast<float>(i) * 1.0472F + recoil, glm::vec3(0, 1, 0));
+            box(spike, {-size, size * 0.3F, -size * 0.18F}, {size, size * 1.1F, size * 0.18F}, 0.2F, fire, true);
+            box(spike, {-size * 0.3F, 0.0F, -size * 0.3F}, {size * 0.3F, size * 2.6F, size * 0.3F}, 0.1F, {1.0F, 0.97F, 0.88F}, true);
+        }
+    }
     void creature(const Creature& c, glm::vec3 base) {
         exposure = c.exposure;
         const bool flash = c.hurt > 0.0;
@@ -644,14 +705,22 @@ struct ModelBuilder {
         }
     }
 };
+// Turns a model's +Y toward a direction.
+glm::mat4 upright(const glm::mat4& at,glm::vec3 direction) {
+    const glm::vec3 side=glm::normalize(glm::cross(direction,std::abs(direction.y)>0.95F?glm::vec3(1,0,0):glm::vec3(0,1,0)));
+    return at*glm::mat4(glm::vec4(side,0),glm::vec4(direction,0),glm::vec4(glm::cross(side,direction),0),glm::vec4(0,0,0,1));
+}
 // Eight by eight item icons; the first bit is the left pixel.
 constexpr std::array<std::array<std::uint8_t, 8>, ItemCount> Icons = {{
     {0x00,0x18,0x3C,0x7E,0x7E,0xFF,0xFF,0x00}, {0x00,0x3C,0x7E,0xFF,0xDF,0xFB,0x7E,0x3C}, {0x10,0x38,0x38,0x7C,0x7E,0x3E,0x3C,0x18},
     {0x3C,0x3C,0x18,0x18,0x18,0x18,0x3C,0x7E}, {0x06,0x08,0x3C,0x7E,0x7E,0x7E,0x7E,0x3C}, {0x60,0xF8,0xFE,0x7F,0x3E,0x7F,0xEE,0x44},
     {0x5A,0xFF,0x7E,0xE7,0xE7,0x7E,0xFF,0x5A}, {0x3C,0x3C,0xFF,0xFF,0xFF,0xFF,0x3C,0x3C}, {0xF0,0xFC,0xFE,0xFF,0xFE,0xFC,0xF0,0x00},
-    {0x66,0xFF,0xFF,0xFF,0x7E,0x7E,0x3C,0x18}, {0x7E,0x7E,0x3C,0x7E,0x00,0x24,0x66,0x24}}};
+    {0x66,0xFF,0xFF,0xFF,0x7E,0x7E,0x3C,0x18}, {0x7E,0x7E,0x3C,0x7E,0x00,0x24,0x66,0x24},
+    {0x00,0x7F,0xFF,0xF8,0x70,0xE0,0xC0,0x00}, {0x00,0xFF,0xFF,0x7E,0xE0,0xC0,0x00,0x00}, {0x00,0xFC,0xFF,0xFC,0x78,0x78,0x30,0x00},
+    {0x18,0xFF,0xD5,0xFF,0x70,0x60,0x40,0x00}, {0x00,0xFC,0xFF,0xFF,0xFC,0x50,0x40,0x00}}};
 constexpr std::array<glm::vec3, ItemCount> IconColors = {{{0.62F,0.34F,0.22F}, {0.90F,0.46F,0.20F}, {0.36F,0.88F,0.94F}, {0.55F,0.95F,0.95F}, {0.95F,0.25F,0.14F},
-    {0.66F,0.50F,0.42F}, {0.35F,0.85F,0.45F}, {0.95F,0.92F,0.90F}, {0.80F,0.74F,0.30F}, {0.60F,0.64F,0.74F}, {0.95F,0.55F,0.18F}}};
+    {0.66F,0.50F,0.42F}, {0.35F,0.85F,0.45F}, {0.95F,0.92F,0.90F}, {0.80F,0.74F,0.30F}, {0.60F,0.64F,0.74F}, {0.95F,0.55F,0.18F},
+    {0.72F,0.72F,0.78F}, {0.82F,0.42F,0.26F}, {0.92F,0.72F,0.22F}, {0.45F,0.85F,1.0F}, {0.52F,0.60F,0.42F}}};
 struct UiVertexData { float x, y, r, g, b, a; };
 constexpr glm::vec4 Ink{0.96F, 0.95F, 0.93F, 1.0F};
 constexpr glm::vec4 Muted{0.62F, 0.57F, 0.57F, 1.0F};
@@ -929,10 +998,25 @@ struct Renderer::Impl {
         for(const auto& shot:scene->projectiles()) {
             const auto at=glm::translate(glm::mat4(1.0F),glm::vec3(shot.position-origin));
             const auto spun=glm::rotate(at,static_cast<float>(shot.life)*9.0F,glm::normalize(glm::vec3(1,2,0.5F)));
-            if(shot.charge) {
+            if(shot.kind==ShotKind::Rocket || shot.kind==ShotKind::Nail) { // these point where they fly
+                const auto flying=upright(at,glm::vec3(glm::normalize(shot.velocity)));
+                if(shot.kind==ShotKind::Nail) { builder.box(flying,glm::vec3(-0.02F,-0.22F,-0.02F),glm::vec3(0.02F,0.22F,0.02F),0.4F,{1.0F,0.82F,0.50F},true); continue; }
+                builder.box(flying,glm::vec3(-0.10F,-0.32F,-0.10F),glm::vec3(0.10F,0.22F,0.10F),1.0F,{0.34F,0.36F,0.32F});
+                builder.box(flying,glm::vec3(-0.10F,0.22F,-0.10F),glm::vec3(0.10F,0.46F,0.10F),0.1F,{0.80F,0.14F,0.10F});
+                builder.box(flying,glm::vec3(-0.22F,-0.36F,-0.02F),glm::vec3(0.22F,-0.16F,0.02F),0.5F,{0.80F,0.14F,0.10F});
+                builder.box(flying,glm::vec3(-0.02F,-0.36F,-0.22F),glm::vec3(0.02F,-0.16F,0.22F),0.5F,{0.80F,0.14F,0.10F});
+                builder.box(flying,glm::vec3(-0.08F,-0.62F,-0.08F),glm::vec3(0.08F,-0.32F,0.08F),1.8F,{1.0F,0.65F,0.20F},true);
+            } else if(shot.kind==ShotKind::Coin) {
+                builder.box(glm::rotate(at,static_cast<float>(shot.life)*22.0F,glm::vec3(1,0,0.3F)),glm::vec3(-0.08F,-0.015F,-0.08F),glm::vec3(0.08F,0.015F,0.08F),1.0F,{1.0F,0.80F,0.22F},true);
+            } else if(shot.kind==ShotKind::Charge) {
                 builder.box(spun,glm::vec3(-0.14F,-0.2F,-0.14F),glm::vec3(0.14F,0.2F,0.14F),0.8F,{0.25F,0.22F,0.26F});
                 builder.box(spun,glm::vec3(-0.16F,-0.05F,-0.16F),glm::vec3(0.16F,0.05F,0.16F),1.0F,{1.0F,0.30F,0.10F},true);
-            } else builder.box(spun,glm::vec3(-0.17F),glm::vec3(0.17F),1.0F,shot.reflected?glm::vec3(1.0F,0.97F,0.85F):glm::vec3(1.0F,0.42F,0.08F),true);
+            } else builder.box(spun,glm::vec3(-0.17F),glm::vec3(0.17F),1.0F,shot.kind==ShotKind::Parried?glm::vec3(1.0F,0.97F,0.85F):glm::vec3(1.0F,0.42F,0.08F),true);
+        }
+        for(const auto& beam:scene->beams()) { // thins out as it fades
+            const glm::vec3 to(beam.to-origin),reach(beam.from-beam.to);
+            const float length=glm::length(reach),half=beam.width*std::min(1.0F,beam.life*8.0F);
+            if(length>0.01F) builder.box(upright(glm::translate(glm::mat4(1.0F),to),reach/length),glm::vec3(-half,0,-half),glm::vec3(half,length,half),0.12F,beam.color,true); // narrow at the gun
         }
         for(const auto& p:scene->particles())
             builder.box(glm::translate(glm::mat4(1.0F),glm::vec3(p.position-origin)),glm::vec3(-p.size),glm::vec3(p.size),1.0F,p.color,p.glowing);
@@ -987,15 +1071,22 @@ struct Renderer::Impl {
             rect(x+static_cast<float>(column)*size,y+static_cast<float>(row)*size,size,size,glm::vec4(IconColors[static_cast<std::size_t>(item)]*shade*light,1));
         }
     }
-    void inventory(const Player& player,InventoryLayout layout,glm::vec2 cursor) {
+    void inventory(const Player& player,InventoryLayout layout,const HudState& state) {
+        const glm::vec2 cursor=state.cursor;
         const auto panel=layout.panel();
         rect(0,0,static_cast<float>(layout.width),static_cast<float>(layout.height),{0.03F,0.0F,0.005F,0.55F});
         rect(panel.x,panel.y,panel.w,panel.h,{0.035F,0.022F,0.03F,0.95F}); rect(panel.x,panel.y,panel.w,3,Accent);
-        text(panel.x+12,panel.y+16,"CARRIED",2,Ink); text(panel.x+312,panel.y+16,"WORKBENCH",2,Ink);
+        text(panel.x+12,panel.y+16,"CARRIED",2,Ink);
+        for(int page=0;page<2;++page) {
+            const auto tab=layout.tab(static_cast<std::size_t>(page));
+            const bool open=page==state.page;
+            rect(tab.x,tab.y,tab.w,tab.h,open||tab.contains(cursor)?glm::vec4(0.30F,0.06F,0.05F,1):glm::vec4(0.09F,0.07F,0.08F,1));
+            centered(tab.x+tab.w/2,tab.y+6,page==0?"GEAR":"GUNS",1.5F,open?Ink:Muted);
+        }
         text(panel.x+panel.w-108,panel.y+20,"TAB / ESC CLOSE",1,Muted);
-        std::string note="CLICK OR PRESS 1-6 TO BUILD";
+        std::string note="CLICK OR PRESS A NUMBER TO BUILD.  Q SHOWS "+std::string(state.page==0?"GUNS":"GEAR");
         const auto count=[](double v) { return std::to_string(static_cast<int>(v+1.0e-6)); };
-        for(std::size_t i=0;i<ItemCount;++i) {
+        for(std::size_t i=0;i<CarriedCount;++i) {
             const auto card=layout.item(i);
             const auto item=static_cast<Item>(i);
             const double have=player.amount(item);
@@ -1009,21 +1100,21 @@ struct Renderer::Impl {
             rect(card.x,card.y+card.h-2,card.w*static_cast<float>(std::clamp(have/info(item).limit,0.0,1.0)),2,Accent);
             if(hover) note=std::string(info(item).name)+": "+std::string(info(item).note);
         }
-        for(std::size_t i=0;i<RecipeCount;++i) {
+        for(std::size_t i=0;i<InventoryLayout::rows(state.page);++i) {
             const auto row=layout.recipe(i);
-            const auto& recipe=Recipes[i];
+            const auto& recipe=Recipes[InventoryLayout::first(state.page)+i];
             const bool ready=player.canCraft(recipe), hover=row.contains(cursor), full=player.amount(recipe.result)+1.0>info(recipe.result).limit;
             rect(row.x,row.y,row.w,row.h,hover?glm::vec4(0.24F,0.07F,0.06F,1):glm::vec4(0.09F,0.07F,0.08F,1));
             if(ready) rect(row.x,row.y,3,row.h,Accent);
             text(row.x+9,row.y+17,std::to_string(i+1),1,Muted);
-            icon(row.x+22,row.y+8,3,recipe.result,ready?1.0F:0.45F);
-            text(row.x+56,row.y+7,info(recipe.result).name,1.5F,ready?Ink:Muted);
+            icon(row.x+22,row.y+8,3,recipe.result,ready||full?1.0F:0.45F);
+            text(row.x+56,row.y+7,info(recipe.result).name,1.5F,ready||full?Ink:Muted);
             float x=row.x+56;
-            if(full) text(x,row.y+26,"MAXIMUM REACHED",1,Muted);
+            if(full) text(x,row.y+26,state.page==1?"OWNED":"MAXIMUM REACHED",1,Muted);
             else for(const auto& need:recipe.needs) if(need.amount>0.0) {
                 const std::string part=count(need.amount)+" "+std::string(info(need.item).name);
                 text(x,row.y+26,part,1,player.amount(need.item)>=need.amount?Ink:Accent);
-                x+=static_cast<float>(part.size())*6+10;
+                x+=static_cast<float>(part.size())*6+7;
             }
             if(hover) note=std::string(info(recipe.result).name)+": "+std::string(info(recipe.result).note);
         }
@@ -1046,9 +1137,9 @@ struct Renderer::Impl {
             text(34,165,"SPACE JUMP  /  SHIFT SPRINT",1.5F);
             text(34,183,"LMB DIG, HIT  /  RMB TOOL",1.5F);
             text(34,201,"E SEARCH  /  TAB INVENTORY",1.5F);
-            text(34,219,"F FIRE IRON  /  [ ] BRUSH",1.5F);
-            text(34,237,"V VIEW  /  C CHARACTER",1.5F);
-            text(34,255,"1-5 TOOL  /  F1 HIDE GUIDE",1.5F);
+            text(34,219,"Q GUNS OR TOOLS  /  F PUNCH",1.5F);
+            text(34,237,"1-5 PICK  /  [ ] BRUSH SIZE",1.5F);
+            text(34,255,"V VIEW  /  F1 HIDE GUIDE",1.5F);
         }
         if(state.debug) {
             rect(20,state.help?302:106,370,103,Panel);
@@ -1062,8 +1153,8 @@ struct Renderer::Impl {
             std::snprintf(buffer,sizeof(buffer),"GEN %.2F MS  MESH %.2F MS",state.world.lastGenerationMs,state.world.lastMeshMs);
             text(32,y+60,buffer,1.5F);
         }
-        static constexpr std::array<std::string_view, ToolCount> Tools = {"RAISE", "FLATTEN", "BEACON", "CHARGE", "MEDKIT"};
-        const float slot=118,gap=5,total=ToolCount*slot+(ToolCount-1)*gap,left=(w-total)/2,top=h-67;
+        static constexpr std::array<std::string_view, ToolCount> Tools = {"RAISE", "FLATTEN", "BEACON", "CHARGE", "MEDKIT", "REVOLVER", "SHOTGUN", "NAILGUN", "RAILGUN", "ROCKETS"};
+        const float slot=118,gap=5,total=BuildToolCount*slot+(BuildToolCount-1)*gap,left=(w-total)/2,top=h-67;
         rect(left-10,top-8,total+20,56,Panel);
         const auto gauge=[&](float y,double value,double most,glm::vec4 color,const std::string& label) {
             rect(left-10,y,total+20,20,Panel);
@@ -1077,13 +1168,25 @@ struct Renderer::Impl {
         gauge(top-30,health,Player::MaxHealth,health>30?glm::vec4(0.78F,0.06F,0.05F,1):Accent,"HP "+whole(health));
         const std::string ore="IRON "+stored(player.amount(Item::Iron))+" CRYSTAL "+stored(player.amount(Item::Crystal))+" SCRAP "+stored(player.amount(Item::Scrap))+" PARTS "+stored(player.amount(Item::Electronics));
         text(left+total+2-static_cast<float>(ore.size())*12,top-49,ore,2,Ink);
-        for(int i=0;i<ToolCount;++i) {
-            const float x=left+i*(slot+gap);
+        const bool armed=isGun(static_cast<Tool>(player.state().selected));
+        const int group=armed?BuildToolCount:0; // the bar shows either tools or guns
+        for(int i=group;i<group+BuildToolCount;++i) {
+            const float x=left+(i-group)*(slot+gap);
             const bool selected=i==player.state().selected;
             rect(x,top,slot,40,selected?glm::vec4(0.30F,0.06F,0.05F,1):glm::vec4(0.09F,0.07F,0.08F,1));
             if(selected) { rect(x,top+37,slot,3,Accent); rect(x,top,slot,2,Accent); }
-            text(x+6,top+6,std::to_string(i+1),1,Muted);
+            text(x+6,top+6,std::to_string(i-group+1),1,Muted);
             const auto tool=static_cast<Tool>(i);
+            if(armed) {
+                const bool owned=player.amount(gunItem(tool))>=1.0;
+                const float ready=state.ready[static_cast<std::size_t>(i-group)];
+                const double iron=gunInfo(tool).iron;
+                centered(x+slot/2,top+9,Tools[static_cast<std::size_t>(i)],2,!owned?glm::vec4(0.34F,0.30F,0.31F,1):selected?Ink:Muted);
+                const std::string detail=!owned?"NOT BUILT":tool==Tool::Revolver?"COINS "+std::to_string(state.coins):tool==Tool::Railgun?(ready<1.0F?"CHARGING":"CHARGED"):"X"+stored(player.amount(Item::Iron)/iron);
+                centered(x+slot/2,top+26,detail,1,owned&&(iron<=0.0||player.amount(Item::Iron)>=iron)?Ink:Muted);
+                if(owned && ready<1.0F) rect(x,top+37,slot*ready,3,Ink);
+                continue;
+            }
             const bool counted=tool==Tool::Beacon||tool==Tool::Charge||tool==Tool::Medkit;
             centered(x+slot/2,top+(counted?9:14),Tools[static_cast<std::size_t>(i)],2,selected?Ink:Muted);
             if(counted) {
@@ -1092,7 +1195,7 @@ struct Renderer::Impl {
             }
         }
         const float hintY=w>=1190?h-22:h-136; // clear of the hotbar in narrow windows
-        text(20,hintY,"TAB INVENTORY  /  E SEARCH  /  R BEACON  /  G CHARGE",1,Ink);
+        text(20,hintY,armed?"Q TOOLS / F PUNCH / E SEARCH / TAB INVENTORY":"Q GUNS / F PUNCH / E SEARCH / TAB INVENTORY",1,Ink);
         const std::string right="F5 SAVE  /  F9 RELOAD  /  ESC PAUSE";
         text(w-static_cast<float>(right.size())*6-20,hintY,right,1,Ink);
         if(!state.paused && !state.inventory && !player.dead()) {
@@ -1114,7 +1217,7 @@ struct Renderer::Impl {
             rect((w-length)/2-12,h-176,length+24,29,Panel);
             centered(w/2,h-167,state.message,1.5F,Accent);
         }
-        if(state.inventory && !state.paused) inventory(player,{width,height},state.cursor);
+        if(state.inventory && !state.paused) inventory(player,{width,height},state);
         if(player.hurtFlash()>0) rect(0,0,w,h,glm::vec4(0.75F,0.0F,0.0F,0.38F*player.hurtFlash()));
         if(player.dead() && !state.paused) {
             rect(0,0,w,h,glm::vec4(0.16F,0.0F,0.0F,0.72F));
@@ -1178,7 +1281,7 @@ void Renderer::draw(const Player& player,int width,int height,const RenderStyle&
     const glm::vec3 localEye=glm::vec3(eye-worldOrigin);
     constexpr float FarPlane=360.0F;
     r.updateFar({floorDiv(static_cast<int>(std::floor(eye.x)),ChunkSize),floorDiv(static_cast<int>(std::floor(eye.z)),ChunkSize)});
-    const auto projection=glm::perspective(glm::radians(72.0F),static_cast<float>(width)/height,0.08F,FarPlane);
+    const auto projection=glm::perspective(glm::radians(72.0F/std::max(1.0F,hud.zoom)),static_cast<float>(width)/height,0.08F,FarPlane);
     const auto view=glm::lookAt(localEye,localEye+glm::vec3(player.direction()),glm::vec3(0,1,0));
     const auto vp=projection*view;
     const auto frustum=planes(vp);
@@ -1243,12 +1346,16 @@ void Renderer::draw(const Player& player,int width,int height,const RenderStyle&
         ++r.statistics.drawCalls; r.statistics.triangles+=static_cast<std::size_t>(r.skylineCount)/3;
     }
     r.buildModels(creatures,player,worldOrigin);
+    const auto held=static_cast<Tool>(player.state().selected);
+    const float ready=isGun(held)?hud.ready[static_cast<std::size_t>(player.state().selected-BuildToolCount)]:1.0F;
     const bool shown=character && character->visible && r.characterCount>0;
     const glm::vec3 feet(player.feet()-worldOrigin);
     if(shown && !player.dead()) {
         ModelBuilder builder{r.models};
         builder.exposure=character->exposure;
-        builder.tool(glm::translate(glm::mat4(1.0F),feet)*character->pose.tool,hud.working,hud.time);
+        const auto hand=glm::translate(glm::mat4(1.0F),feet)*character->pose.tool;
+        if(isGun(held)) builder.gun(hand,held,hud.recoil,hud.flash,ready,hud.time);
+        else builder.tool(hand,hud.working,hud.time);
     }
     r.drawModels(glm::vec3(0.0F));
     if(shown) r.drawCharacter(*character,feet);
@@ -1260,15 +1367,16 @@ void Renderer::draw(const Player& player,int width,int height,const RenderStyle&
     glUniform3fv(r.skyHorizonLocation,1,glm::value_ptr(horizon)); glUniform3fv(r.skyZenithLocation,1,glm::value_ptr(zenith));
     glDrawArrays(GL_TRIANGLES,0,3);
     if(hud.target && !hud.paused && !player.dead()) r.ring(*hud.target,hud.brush,worldOrigin,vp);
-    if(!character && !player.dead()) { // the held tool draws over everything, so it never clips into walls
+    if(!character && !player.dead() && hud.zoom<=1.5F) { // the held tool draws over everything, so it never clips into walls
         glClear(GL_DEPTH_BUFFER_BIT);
         const double stride=player.walked()*2.1,time=static_cast<double>(hud.time);
         const glm::vec3 sway(std::sin(stride)*0.012,-std::abs(std::cos(stride))*0.012+(hud.working?std::sin(time*55.0)*0.004:0.0),0.0);
-        const auto hand=glm::translate(glm::inverse(view),glm::vec3(0.30F,-0.24F,-0.62F)+sway);
+        const auto hand=glm::translate(glm::inverse(view),glm::vec3(0.30F,-0.24F,isGun(held)?-0.68F:-0.62F)+sway);
         r.models.clear();
         ModelBuilder builder{r.models};
         builder.exposure=0.8F;
-        builder.tool(hand,hud.working,time);
+        if(isGun(held)) builder.gun(hand,held,hud.recoil,hud.flash,ready,time);
+        else builder.tool(hand,hud.working,time);
         glUseProgram(r.modelProgram); r.drawModels(glm::vec3(0.0F));
     }
     glBindFramebuffer(GL_FRAMEBUFFER,0); glViewport(0,0,width,height);

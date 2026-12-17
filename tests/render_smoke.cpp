@@ -134,11 +134,23 @@ int main(int argc,char** argv) {
         for(const auto& size:{glm::ivec2(width,height),glm::ivec2(640,360)}) {
             const InventoryLayout layout{size.x,size.y};const auto panel=layout.panel();
             hud.cursor={layout.recipe(0).x+5,layout.recipe(0).y+5};
-            for(const auto& r:{layout.item(0),layout.item(ItemCount-1),layout.recipe(RecipeCount-1)})
+            for(const auto& r:{layout.item(0),layout.item(CarriedCount-1),layout.recipe(InventoryLayout::rows(0)-1)})
                 if(r.x<panel.x||r.y<panel.y||r.x+r.w>panel.x+panel.w||r.y+r.h>panel.y+panel.h-20||panel.x<0||panel.y<0) throw std::runtime_error("Inventory does not fit");
-            renderer.draw(player,size.x,size.y,{},hud,&creatures);
+            for(hud.page=0;hud.page<2;++hud.page) renderer.draw(player,size.x,size.y,{},hud,&creatures);
         }
         hud.inventory=false;
+        // Every gun in hand, with one of each shot and a beam in the air.
+        creatures.projectiles().clear();
+        for(const auto kind:{ShotKind::Parried,ShotKind::Charge,ShotKind::Rocket,ShotKind::Nail,ShotKind::Coin})
+            creatures.projectiles().push_back({front+facing*4.0+glm::dvec3(0,1.5,0),facing*5.0+glm::dvec3(0,kind==ShotKind::Nail?50.0:0.0,0),1.0,kind});
+        for(int i=BuildToolCount;i<ToolCount;++i) {
+            player.state().selected=i;player.amount(gunItem(static_cast<Tool>(i)))=1.0;
+            hud.flash=i%2==0;hud.recoil=0.5F;hud.zoom=i==ToolCount-1?3.0F:1.0F;hud.ready.fill(0.5F);
+            renderer.draw(player,width,height,{},hud,&creatures);
+            renderer.draw(player,width,height,{},hud,&creatures,&view);
+        }
+        hud.zoom=1.0F;player.state().selected=0;
+        if(glGetError()!=GL_NO_ERROR) throw std::runtime_error("OpenGL gun error");
         Player fallen(state);fallen.damage(1000);
         renderer.draw(fallen,width,height,{},hud,&creatures);
         // Exercise resize, pause UI, and GPU chunk eviction, not just shader compilation.

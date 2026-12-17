@@ -1,6 +1,6 @@
 #pragma once
 #include "ashfall/character.hpp"
-#include "ashfall/creatures.hpp"
+#include "ashfall/weapons.hpp"
 #include <cmath>
 #include <memory>
 #include <span>
@@ -22,6 +22,10 @@ struct InventoryLayout {
         return {panel().x + 12 + static_cast<float>(i % 3) * (Card + 4), panel().y + 46 + static_cast<float>(i / 3) * (CardTall + 4), Card, CardTall};
     }
     [[nodiscard]] UiRect recipe(std::size_t i) const { return {panel().x + 312, panel().y + 46 + static_cast<float>(i) * (RowTall + 3), 288, RowTall}; }
+    [[nodiscard]] UiRect tab(std::size_t page) const { return {panel().x + 312 + static_cast<float>(page) * 72, panel().y + 12, 68, 24}; }
+    // The workbench shows gear on its first page and guns on its second.
+    [[nodiscard]] static std::size_t first(int page) { return page == 0 ? 0 : GearRecipes; }
+    [[nodiscard]] static std::size_t rows(int page) { return page == 0 ? GearRecipes : RecipeCount - GearRecipes; }
 };
 struct HudState {
     double fps{}, frameMs{};
@@ -34,7 +38,12 @@ struct HudState {
     bool working = false; // a terrain tool is running
     std::string prompt; // what E would do here
     bool inventory = false;
+    int page = 0; // of the workbench
     glm::vec2 cursor{-1.0F}; // in framebuffer pixels, while the inventory is open
+    std::array<float, GunCount> ready{}; // how far each gun has recovered
+    int coins = 0;
+    float recoil = 0.0F, zoom = 1.0F;
+    bool flash = false; // a gun has just fired
     bool paused = false, help = true, debug = false;
     int radius = 4;
 };

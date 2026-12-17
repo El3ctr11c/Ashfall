@@ -176,7 +176,9 @@ void testWorld() {
     {
         SaveStore s(older, 0);
         const auto upgraded = s.loadPlayer();
-        require(upgraded && upgraded->inventory == player.inventory && upgraded->beacons == player.beacons, "upgrade must keep the player");
+        auto armed = player.inventory;
+        armed[static_cast<std::size_t>(Item::Revolver)] = 1.0; // everyone gets one
+        require(upgraded && upgraded->inventory == armed && upgraded->beacons == player.beacons, "upgrade must keep the player");
         require(s.loadColumn({-1, 0}).size() == 2, "upgrade must keep terrain edits");
         const auto& settled = s.settled();
         require(std::find(settled.begin(), settled.end(), glm::ivec2(-1, 0)) != settled.end() &&
@@ -185,6 +187,17 @@ void testWorld() {
     require(std::filesystem::exists(older.string() + ".v3-backup"), "upgrade must leave a backup");
     { SaveStore s(older, 0); require(!s.settled().empty(), "settled land must survive reopening"); }
     require(!std::filesystem::exists(older.string() + ".v3-backup2"), "an upgrade happens only once");
+    // A world from before guns keeps everything and gains a revolver.
+    const auto unarmed = temporary.path / "unarmed.sqlite";
+    { SaveStore s(unarmed, 420); s.save(terrain, player); }
+    rawSql(unarmed, "DELETE FROM inventory WHERE item>10; UPDATE metadata SET value=4 WHERE key='schema_version'");
+    {
+        SaveStore s(unarmed, 0);
+        const auto upgraded = s.loadPlayer();
+        require(upgraded && upgraded->inventory[static_cast<std::size_t>(Item::Revolver)] == 1.0 && upgraded->inventory[static_cast<std::size_t>(Item::Shotgun)] == 0.0 &&
+                upgraded->inventory[1] == player.inventory[1] && s.loadColumn({-1, 0}).size() == 2 && s.settled().empty(), "guns must be added without touching the world");
+    }
+    require(std::filesystem::exists(unarmed.string() + ".v4-backup"), "the older world must be backed up");
 
     // Searching removes a prop for good without reshaping the ground.
     const auto lootPath = temporary.path / "loot.sqlite";

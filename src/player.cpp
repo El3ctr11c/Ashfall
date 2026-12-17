@@ -235,6 +235,12 @@ void Player::damage(double amount, glm::dvec3 push) {
     sinceHurt_ = 0.0;
 }
 
+void Player::launch(double speed) {
+    if (dead() || !std::isfinite(speed) || speed <= 0.0) return;
+    velocity_.y = std::max(velocity_.y, 0.0) + speed;
+    grounded_ = false;
+}
+
 void Player::heal(double amount) {
     if (dead() || !std::isfinite(amount) || amount <= 0.0) return;
     state_.health = std::min(MaxHealth, state_.health + amount);

@@ -29,7 +29,8 @@ extern const std::array<MaterialInfo, MaterialCount> Materials;
 inline const MaterialInfo& info(Material m) { return Materials.at(static_cast<std::size_t>(m)); }
 
 // Saves store these numbers: only append.
-enum class Item : std::uint8_t { Soil, Iron, Crystal, Beacon, Charge, Scrap, Electronics, Medkit, Drill, Plating, Thrusters, Count };
+enum class Item : std::uint8_t { Soil, Iron, Crystal, Beacon, Charge, Scrap, Electronics, Medkit, Drill, Plating, Thrusters,
+                                  Revolver, Shotgun, Nailgun, Railgun, Launcher, Count };
 inline constexpr std::size_t ItemCount = static_cast<std::size_t>(Item::Count);
 using Inventory = std::array<double, ItemCount>; // soil and ore are volumes, the rest whole counts
 struct ItemInfo {
@@ -42,12 +43,16 @@ inline constexpr double SoilCapacity = 500.0;
 
 struct Ingredient { Item item{}; double amount{}; }; // zero amount is unused
 struct Recipe { Item result{}; std::array<Ingredient, 3> needs{}; };
-inline constexpr std::size_t RecipeCount = 6;
+inline constexpr std::size_t RecipeCount = 11, GearRecipes = 6; // gear first, then guns
 extern const std::array<Recipe, RecipeCount> Recipes;
 
-// The right mouse button uses the selected tool; the left one always digs.
-enum class Tool : std::uint8_t { Raise, Flatten, Beacon, Charge, Medkit, Count };
-inline constexpr int ToolCount = static_cast<int>(Tool::Count);
+// With a building tool the right mouse button uses it and the left one digs.
+// With a gun both buttons fire. Saves store the selection: only append.
+enum class Tool : std::uint8_t { Raise, Flatten, Beacon, Charge, Medkit, Revolver, Shotgun, Nailgun, Railgun, Launcher, Count };
+inline constexpr int ToolCount = static_cast<int>(Tool::Count), BuildToolCount = 5, GunCount = ToolCount - BuildToolCount;
+inline constexpr std::size_t CarriedCount = static_cast<std::size_t>(Item::Revolver); // items before the guns
+inline constexpr bool isGun(Tool tool) { return static_cast<int>(tool) >= BuildToolCount && tool < Tool::Count; }
+inline constexpr Item gunItem(Tool gun) { return static_cast<Item>(static_cast<int>(gun) - BuildToolCount + static_cast<int>(CarriedCount)); }
 
 inline int floorDiv(int value, int divisor) {
     const int q = value / divisor;

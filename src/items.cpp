@@ -3,7 +3,7 @@
 namespace ashfall {
 const std::array<ItemInfo, ItemCount> Items = {{
     {"SOIL", "RAISES AND FLATTENS GROUND", SoilCapacity},
-    {"IRON", "ORE AND AMMUNITION. PRESS F TO FIRE ONE", 200.0},
+    {"IRON", "ORE. ALSO AMMUNITION FOR MOST GUNS", 200.0},
     {"CRYSTAL", "GROWS IN CAVES. POWERS BEACONS", 100.0},
     {"BEACON", "LIGHTS THE DARK. YOU RISE AT THE NEWEST", 20.0},
     {"CHARGE", "THROW IT. STAND BACK", 20.0},
@@ -13,6 +13,11 @@ const std::array<ItemInfo, ItemCount> Items = {{
     {"DRILL MOTOR", "DIGS 35% FASTER PER LEVEL", 3.0},
     {"ARMOR PLATE", "BLOCKS 15% OF DAMAGE PER LEVEL", 3.0},
     {"THRUSTERS", "JUMP AGAIN IN MIDAIR", 1.0},
+    {"REVOLVER", "HEADSHOTS HURT. RMB TOSSES A COIN TO SHOOT", 1.0},
+    {"SHOTGUN", "BRUTAL UP CLOSE. RMB LOBS AN EXPLOSIVE", 1.0},
+    {"NAILGUN", "HOLD TO SPRAY. RMB FIRES A WIDE BURST", 1.0},
+    {"RAILGUN", "PIERCES EVERYTHING, THEN RECHARGES. RMB ZOOMS", 1.0},
+    {"ROCKET LAUNCHER", "HOLD RMB TO STOP ROCKETS IN MIDAIR", 1.0},
 }};
 const std::array<Recipe, RecipeCount> Recipes = {{
     {Item::Beacon, {{{Item::Iron, 3}, {Item::Crystal, 2}}}},
@@ -21,6 +26,11 @@ const std::array<Recipe, RecipeCount> Recipes = {{
     {Item::Drill, {{{Item::Scrap, 6}, {Item::Electronics, 3}, {Item::Iron, 2}}}},
     {Item::Plating, {{{Item::Scrap, 10}, {Item::Iron, 4}}}},
     {Item::Thrusters, {{{Item::Scrap, 8}, {Item::Electronics, 6}, {Item::Crystal, 3}}}},
+    {Item::Revolver, {{{Item::Iron, 4}}}}, // everyone starts with one
+    {Item::Shotgun, {{{Item::Scrap, 8}, {Item::Iron, 6}}}},
+    {Item::Nailgun, {{{Item::Scrap, 10}, {Item::Electronics, 3}, {Item::Iron, 6}}}},
+    {Item::Railgun, {{{Item::Scrap, 12}, {Item::Electronics, 8}, {Item::Crystal, 8}}}},
+    {Item::Launcher, {{{Item::Scrap, 14}, {Item::Electronics, 5}, {Item::Iron, 10}}}},
 }};
 
 Loot loot(PropKind kind, glm::dvec3 p) {

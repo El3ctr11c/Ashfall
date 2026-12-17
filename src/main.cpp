@@ -128,6 +128,7 @@ struct Session {
     std::unique_ptr<World> world;
     Player player{PlayerState{}};
     Creatures creatures;
+    Arsenal arsenal{std::random_device{}()};
     static constexpr double SpawnX=8.5,SpawnZ=8.5;
     explicit Session(const Config& config):store(config.savePath,config.seed),creatures(std::random_device{}(),config.creatures) {reload(config);}
     static double groundAt(const World& world,double x,double z) {
@@ -147,11 +148,14 @@ struct Session {
         auto saved=store.loadPlayer();
         auto nextWorld=std::make_unique<World>(store,config.viewRadius,config.workers);
         PlayerState state=saved.value_or(PlayerState{});
-        if(!saved) {state.x=SpawnX;state.z=SpawnZ;state.yaw=-42;state.pitch=-10;}
+        if(!saved) {
+            state.x=SpawnX;state.z=SpawnZ;state.yaw=-42;state.pitch=-10;
+            state.inventory[static_cast<std::size_t>(Item::Revolver)]=1.0;
+        }
         nextWorld->loadSpawn(state.x,state.z);
         const bool buried=saved && nextWorld->solid({state.x,state.y+0.9,state.z});
         if(!saved || buried) state.y=groundAt(*nextWorld,state.x,state.z);
-        world=std::move(nextWorld);player=Player(state);creatures.clear();
+        world=std::move(nextWorld);player=Player(state);creatures.clear();arsenal=Arsenal(std::random_device{}());
     }
 };
 void screenshot(const std::filesystem::path& path,int width,int height) {
@@ -206,7 +210,7 @@ int run(const Arguments& args,const char* program) {
     hud.message="SOMEONE LIVED HERE ONCE. SEARCH WHAT THEY LEFT.";
     double messageUntil=glfwGetTime()+9;
     double previous=glfwGetTime(),start=previous,autosaveAt=previous+config.autosaveSeconds;
-    double accumulator=0,strikeCooldown=0,slugCooldown=0,frameAverage=1.0/60.0,titleAt=previous;
+    double accumulator=0,strikeCooldown=0,frameAverage=1.0/60.0,titleAt=previous;
     int frames=0;
     std::vector<double> benchmarkTimes;
     benchmarkTimes.reserve(10'000);
@@ -229,7 +233,12 @@ int run(const Arguments& args,const char* program) {
         default: return "WRECK";
         }
     };
-    bool cleanExit=false,mouseWasDown=false,rightWasDown=false,clickHeld=false;
+    const auto owned=[&](int index) {
+        const auto tool=static_cast<Tool>(index);
+        return !isGun(tool) || session.player.amount(gunItem(tool))>=1.0;
+    };
+    int lastTool=0,lastGun=BuildToolCount; // what Q goes back to
+    bool cleanExit=false,mouseWasDown=false,rightWasDown=false,clickHeld=false,safety=false;
     while(!glfwWindowShouldClose(window.get())) {
         const double now=glfwGetTime(),rawDt=now-previous;
         previous=now;
@@ -255,9 +264,12 @@ int run(const Arguments& args,const char* program) {
             double cursorX=0,cursorY=0;glfwGetCursorPos(window.get(),&cursorX,&cursorY);
             hud.cursor={cursorX*pixelWidth/std::max(1,windowWidth),cursorY*pixelHeight/std::max(1,windowHeight)};
             const InventoryLayout layout{pixelWidth,pixelHeight};
-            for(std::size_t i=0;i<RecipeCount;++i)
-                if(pressed(GLFW_KEY_1+static_cast<int>(i)) || (clicked && !clickHeld && layout.recipe(i).contains(hud.cursor))) message(session.player.craft(Recipes[i]));
-            mouseWasDown=true; // closing the screen must not also dig
+            if(pressed(GLFW_KEY_Q)) hud.page=1-hud.page;
+            if(clicked && !clickHeld) for(int page=0;page<2;++page) if(layout.tab(static_cast<std::size_t>(page)).contains(hud.cursor)) hud.page=page;
+            for(std::size_t i=0;i<InventoryLayout::rows(hud.page);++i)
+                if(pressed(GLFW_KEY_1+static_cast<int>(i)) || (clicked && !clickHeld && layout.recipe(i).contains(hud.cursor)))
+                    message(session.player.craft(Recipes[InventoryLayout::first(hud.page)+i]));
+            mouseWasDown=rightWasDown=true; // closing the screen must not also dig
         }
         clickHeld=clicked;
         const bool frozen=hud.paused || hud.inventory;
@@ -283,11 +295,24 @@ int run(const Arguments& args,const char* program) {
         if(input.captured && session.player.dead()) {
             if(pressed(GLFW_KEY_SPACE)) {session.respawn();accumulator=0;message("YOU RISE AGAIN");}
         } else if(input.captured) {
-            session.player.look(input.lookX,input.lookY,config.sensitivity);
-            for(int i=0;i<ToolCount;++i) if(pressed(GLFW_KEY_1+i)) session.player.state().selected=i;
+            session.player.look(input.lookX,input.lookY,config.sensitivity/hud.zoom);
+            auto& selected=session.player.state().selected;
+            if(pressed(GLFW_KEY_Q)) {
+                const bool armed=isGun(static_cast<Tool>(selected));
+                (armed?lastGun:lastTool)=selected;
+                selected=armed?lastTool:lastGun;
+                if(!owned(selected)) selected=BuildToolCount;
+            }
+            const int group=isGun(static_cast<Tool>(selected))?BuildToolCount:0; // keys and wheel stay within tools or guns
+            for(int i=0;i<BuildToolCount;++i) if(pressed(GLFW_KEY_1+i)) {
+                if(owned(group+i)) selected=group+i;
+                else message("NOT BUILT YET - PRESS TAB, THEN Q FOR GUNS");
+            }
             if(input.scroll!=0) {
-                const int step=input.scroll>0?-1:1;
-                session.player.state().selected=(session.player.state().selected+step+ToolCount)%ToolCount;
+                const int step=input.scroll>0?BuildToolCount-1:1;
+                int next=selected-group;
+                do next=(next+step)%BuildToolCount; while(next!=selected-group && !owned(group+next));
+                selected=group+next;
             }
             if(pressed(GLFW_KEY_LEFT_BRACKET)) session.player.resizeBrush(-0.4);
             if(pressed(GLFW_KEY_RIGHT_BRACKET)) session.player.resizeBrush(0.4);
@@ -303,6 +328,14 @@ int run(const Arguments& args,const char* program) {
             movement.jump=held(GLFW_KEY_SPACE);movement.sprint=held(GLFW_KEY_LEFT_SHIFT);
             if(args.benchmark>0) {movement={};session.player.look(dt*90,0,1.0);}
             const bool alive=!session.player.dead();
+            const auto tool=static_cast<Tool>(session.player.state().selected);
+            const bool armed=isGun(tool);
+            const bool ready=!resumed && alive;
+            const bool mouseDown=glfwGetMouseButton(window.get(),GLFW_MOUSE_BUTTON_LEFT)==GLFW_PRESS;
+            const bool rightDown=glfwGetMouseButton(window.get(),GLFW_MOUSE_BUTTON_RIGHT)==GLFW_PRESS;
+            safety=(safety || resumed) && mouseDown; // the click that resumes must not also fire
+            session.arsenal.step(dt);
+            session.creatures.holdRockets(ready && rightDown && tool==Tool::Launcher);
             accumulator+=dt;
             constexpr double tick=1.0/120.0;
             int steps=0;
@@ -314,34 +347,36 @@ int run(const Arguments& args,const char* program) {
             if(steps==12) accumulator=std::min(accumulator,tick);
             auto& day=session.player.state().dayTime;
             day=std::fmod(day+dt/config.dayLengthSeconds,1.0);
+            message(session.creatures.news());
             if(alive && session.player.dead()) message("KILLED");
-            hud.target=raycast(*session.world,session.player.eye(),session.player.direction(),Player::Reach);
-            const auto enemy=session.creatures.aim(*session.world,session.player,Creatures::SlugReach);
+            hud.target=armed?std::nullopt:raycast(*session.world,session.player.eye(),session.player.direction(),Player::Reach);
+            const auto enemy=session.creatures.aim(*session.world,session.player,Creatures::GunReach);
             hud.enemy={};
             if(enemy) {
                 const auto& creature=session.creatures.creatures()[enemy->index];
                 hud.enemy=info(creature.kind).name;
                 hud.enemyHealth=static_cast<float>(creature.health/info(creature.kind).health);
             }
-            const bool mouseDown=glfwGetMouseButton(window.get(),GLFW_MOUSE_BUTTON_LEFT)==GLFW_PRESS;
-            strikeCooldown=std::max(0.0,strikeCooldown-dt);slugCooldown=std::max(0.0,slugCooldown-dt);
+            strikeCooldown=std::max(0.0,strikeCooldown-dt);
             const bool inReach=enemy && enemy->distance<=Creatures::StrikeReach;
-            if(mouseDown && !mouseWasDown && !resumed && session.creatures.parry(session.player)) {
+            // F always punches; the left button does too unless it fires a gun.
+            const bool punching=pressed(GLFW_KEY_F) || (!armed && mouseDown && !mouseWasDown);
+            if(punching && !resumed && session.creatures.parry(session.player)) {
                 message("PARRIED");strikeCooldown=0.35;
-            } else if(mouseDown && !resumed && inReach && strikeCooldown<=0) {
+            } else if((punching || (!armed && mouseDown)) && !resumed && inReach && strikeCooldown<=0) {
                 message(session.creatures.strike(*session.world,session.player));strikeCooldown=0.35;
             }
             const bool previousMouse=mouseWasDown;
             mouseWasDown=mouseDown;
             const bool pressedMouse=mouseDown && !previousMouse;
-            if(pressedMouse && !resumed && !inReach) message(session.player.takeBeacon(*session.world));
-            const bool ready=!resumed && !session.player.dead();
+            if(pressedMouse && !armed && !resumed && !inReach) message(session.player.takeBeacon(*session.world));
             // A strike that just landed should not also dig into the ground behind it.
-            const bool digging=mouseDown && ready && !inReach && strikeCooldown<=0;
-            const bool rightDown=glfwGetMouseButton(window.get(),GLFW_MOUSE_BUTTON_RIGHT)==GLFW_PRESS;
+            const bool digging=mouseDown && !armed && ready && !inReach && strikeCooldown<=0;
             const bool rightPressed=rightDown && !rightWasDown;
             rightWasDown=rightDown;
-            const auto tool=static_cast<Tool>(session.player.state().selected);
+            if(armed && ready && mouseDown && !safety) message(session.arsenal.fire(*session.world,session.player,session.creatures,tool));
+            if(armed && ready && rightPressed) message(session.arsenal.fireOther(*session.world,session.player,session.creatures,tool));
+            if(armed) message(session.creatures.news());
             const bool shaping=rightDown && ready && !digging && (tool==Tool::Raise || tool==Tool::Flatten);
             if(digging || shaping) {
                 const auto mode=digging?SculptMode::Dig:(tool==Tool::Raise?SculptMode::Raise:SculptMode::Flatten);
@@ -366,9 +401,10 @@ int run(const Arguments& args,const char* program) {
                 session.creatures.debris(result);
                 message(session.player.collect(result));
             }
-            if(pressed(GLFW_KEY_F) && slugCooldown<=0 && ready) {
-                message(session.creatures.fireSlug(*session.world,session.player));slugCooldown=0.5;
-            }
+            for(int i=0;i<GunCount;++i) hud.ready[static_cast<std::size_t>(i)]=session.arsenal.ready(static_cast<Tool>(BuildToolCount+i));
+            hud.coins=session.arsenal.coins();hud.recoil=session.arsenal.recoil();hud.flash=session.arsenal.flashing();
+            const float zoom=ready && rightDown && tool==Tool::Railgun?3.0F:1.0F;
+            hud.zoom+=(zoom-hud.zoom)*static_cast<float>(1.0-std::exp(-16.0*dt));
             session.player.settleBeacons(*session.world,dt);
             hud.brush=session.player.brush();hud.time=now;
         } else {
@@ -422,11 +458,14 @@ int main(int argc,char** argv) {
                  <<"Usage: ashfall [--config FILE] [--save FILE] [--no-vsync]\n"
                  <<"               [--benchmark-seconds N] [--frames N] [--screenshot FILE.ppm]\n"
                  <<"WASD / mouse: move / look. Space: jump. Shift: sprint.\n"
-                 <<"Hold left mouse: dig. Right mouse: use the selected tool (1-4 or wheel):\n"
+                 <<"Q: switch between tools and guns. 1-5 or wheel: pick one.\n"
+                 <<"With a tool, hold left mouse to dig. Right mouse uses the tool:\n"
                  <<"  raise ground, flatten, place beacon, throw charge, medkit. [ and ]: brush size.\n"
-                 <<"Left mouse also strikes creatures, parries shots, and packs up beacons.\n"
+                 <<"With a gun, left mouse fires. Right mouse is its second trick:\n"
+                 <<"  revolver coin, shotgun explosive, nailgun burst, railgun zoom, rocket hold.\n"
+                 <<"Left mouse with a tool also strikes creatures, parries shots, and packs up beacons.\n"
                  <<"E: search wrecks and machines. Tab: inventory and workbench.\n"
-                 <<"F: fire one iron. R: build beacon. G: build charge.\n"
+                 <<"F: punch, or parry a close fireball. R: build beacon. G: build charge.\n"
                  <<"V: far, close, or first-person view. C: change character.\n"
                  <<"F1: guide. F3: stats. F5: save. F9: discard unsaved progress and reload.\n"
                  <<"Esc: pause / release mouse. Q while paused: save and quit.\n";

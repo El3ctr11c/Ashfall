@@ -32,7 +32,7 @@ std::vector<Ruin> Terrain::ruins(double minX, double minZ, double maxX, double m
         const auto wall = (roll >> 14U) % 5U < 3U ? Material::Concrete : Material::Brick;
         const double ground = cityGround(x, z);
         if (pick < 62U) add(RuinKind::Building, x, z, ground, half, Storey * (1 + (roll >> 17U) % 5U) + 1.5, wall, roll);
-        else if (pick < 70U) add(RuinKind::Tower, x, z, ground, glm::dvec2(5.0), 20.0 + (roll >> 17U) % 10U, Material::Masonry, roll);
+        else if (pick < 70U) add(RuinKind::Tower, x, z, ground, glm::dvec2(5.0), 20.0 + (roll >> 17U) % 10U, Material::Concrete, roll);
         else if (pick < 83U) add(RuinKind::Mound, x, z, ground, glm::dvec2(6.0), 4.0, wall, roll);
         else if (pick < 92U) add(RuinKind::Columns, x, z, ground, glm::dvec2(7.0), 7.0, Material::Masonry, roll);
     });
@@ -58,7 +58,7 @@ std::vector<Ruin> Terrain::ruins(double minX, double minZ, double maxX, double m
         if (high - low > 4.0) return;
         const double ground = (low + high) * 0.5;
         const auto pick = (roll >> 22U) % 100U;
-        if (pick < 45U) add(RuinKind::Tower, x, z, ground, glm::dvec2(4.0 + (roll >> 7U) % 2U), 13.0 + (roll >> 12U) % 13U, Material::Masonry, roll);
+        if (pick < 45U) add(RuinKind::Tower, x, z, ground, glm::dvec2(4.0 + (roll >> 7U) % 2U), 13.0 + (roll >> 12U) % 13U, Material::Concrete, roll);
         else if (pick < 75U) add(RuinKind::Columns, x, z, ground, glm::dvec2(6.0), 6.0, Material::Masonry, roll);
         else add(RuinKind::Building, x, z, ground, {5.0, 5.0}, Storey * 2 + 1.5, Material::Brick, roll);
     });

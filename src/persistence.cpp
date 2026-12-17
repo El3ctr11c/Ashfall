@@ -15,7 +15,7 @@ namespace ashfall {
 namespace {
 // Versions 1 and 2 belonged to the block world, which this build cannot open.
 // Version 3 was the first smooth world; it is upgraded in place after a backup.
-constexpr std::int64_t SchemaVersion = 4;
+constexpr std::int64_t SchemaVersion = 5;
 constexpr double InventoryLimit = 1.0e9;
 
 [[noreturn]] void databaseError(sqlite3* db, const std::string& operation) {
@@ -132,21 +132,24 @@ std::int64_t metadata(sqlite3* db, const char* key) {
     return readInteger(query.get(), 0);
 }
 
-// Adds new item slots and records where this world was already explored, so the ground
-// under old digging and beacons keeps its shape when ruins appear everywhere else.
-void upgradeFrom3(sqlite3* db, const std::filesystem::path& path) {
+// A copy of the world as it was, beside the save.
+void backUp(sqlite3* db, const std::filesystem::path& path, std::int64_t schema) {
+    const std::string suffix = ".v" + std::to_string(schema) + "-backup";
     auto backup = path;
-    backup += ".v3-backup";
+    backup += suffix;
     for (int i = 2; std::filesystem::exists(backup); ++i) {
         backup = path;
-        backup += ".v3-backup" + std::to_string(i);
+        backup += suffix + std::to_string(i);
     }
-    {
-        Statement copy(db, "VACUUM INTO ?1"); // includes anything still in the write-ahead log
-        const auto utf8 = backup.u8string();
-        sqlite3_bind_text(copy.get(), 1, reinterpret_cast<const char*>(utf8.c_str()), -1, SQLITE_TRANSIENT);
-        copy.row();
-    }
+    Statement copy(db, "VACUUM INTO ?1"); // includes anything still in the write-ahead log
+    const auto utf8 = backup.u8string();
+    sqlite3_bind_text(copy.get(), 1, reinterpret_cast<const char*>(utf8.c_str()), -1, SQLITE_TRANSIENT);
+    copy.row();
+}
+
+// Adds new item slots and records where this world was already explored, so the ground
+// under old digging and beacons keeps its shape when ruins appear everywhere else.
+void upgradeFrom3(sqlite3* db) {
     std::set<std::pair<int, int>> cells;
     const auto mark = [&cells](double x, double z) {
         if (!(std::abs(x) <= WorldLimit && std::abs(z) <= WorldLimit)) return;
@@ -168,6 +171,20 @@ void upgradeFrom3(sqlite3* db, const std::filesystem::path& path) {
         execute(db, "INSERT INTO inventory(item,amount) SELECT value,0 FROM (SELECT 5 AS value UNION SELECT 6 UNION SELECT 7 UNION SELECT 8 "
                     "UNION SELECT 9 UNION SELECT 10) WHERE EXISTS(SELECT 1 FROM player);"
                     "UPDATE metadata SET value=4 WHERE key='schema_version'; UPDATE metadata SET value=3 WHERE key='generator_version'");
+        execute(db, "COMMIT");
+    } catch (...) {
+        sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
+        throw;
+    }
+}
+
+// Adds the guns; everyone gets a revolver.
+void upgradeFrom4(sqlite3* db) {
+    execute(db, "BEGIN IMMEDIATE");
+    try {
+        execute(db, "INSERT INTO inventory(item,amount) SELECT value,value=11 FROM (SELECT 11 AS value UNION SELECT 12 UNION SELECT 13 "
+                    "UNION SELECT 14 UNION SELECT 15) WHERE EXISTS(SELECT 1 FROM player);"
+                    "UPDATE metadata SET value=5 WHERE key='schema_version'");
         execute(db, "COMMIT");
     } catch (...) {
         sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
@@ -231,8 +248,11 @@ SaveStore::SaveStore(const std::filesystem::path& path, std::uint32_t requestedS
         }
     }
     auto schema = metadata(impl_->db, "schema_version");
-    if (schema == 3 && metadata(impl_->db, "generator_version") == 2) {
-        upgradeFrom3(impl_->db, path);
+    const auto generator = metadata(impl_->db, "generator_version");
+    if ((schema == 3 && generator == 2) || (schema == 4 && generator == GeneratorVersion)) {
+        backUp(impl_->db, path, schema);
+        if (schema == 3) upgradeFrom3(impl_->db);
+        upgradeFrom4(impl_->db);
         schema = metadata(impl_->db, "schema_version");
     }
     if (schema == 1 || schema == 2) {

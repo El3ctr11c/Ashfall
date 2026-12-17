@@ -23,6 +23,7 @@ There is no Vulkan backend. The client requests an OpenGL 3.3 core context, then
 | `src/terrain.cpp` | Deterministic landscape, caves, ore, and scenery |
 | `src/ruins.cpp`, `src/noise.hpp` | Placement and shapes of ruins; generator noise |
 | `src/items.cpp` | Item limits, recipes, loot |
+| `src/weapons.cpp` | Gun costs, cooldowns, and firing |
 | `src/mesh.cpp` | Smooth surface extraction (naive surface nets) and cave darkness |
 | `src/world.cpp` | Streaming, sculpting, edit tracking, field sampling, ray casts, capsule collision |
 | `src/persistence.cpp` | SQLite schema, validation, changed columns, atomic checkpoints |
@@ -54,6 +55,8 @@ A column is 16 × 96 × 16 samples plus a one-sample halo, 63 KB in total. The h
 **Ruins.** Buildings, towers, columns, mounds, and bunkers are written into the same density field, so collision, digging, explosions, meshing, and saving need no special cases. `Terrain::ruins` lists every ruin that reaches an area, and `Ruin::shape` describes one as distances. Walls sit on whole coordinates and are 1.4 units thick, the thinnest shape one sample can hold. Two biome strengths, city and burnt, blend the ground height.
 
 **Searching.** Taking a prop marks the sample beneath it as edited without changing its density. That is the same rule that removes a prop when its ground is dug, so it needs no extra save data.
+
+**Guns.** `Arsenal` decides whether a gun may fire; `Creatures` owns everything that happens next. Instant shots go through `Creatures::shoot`, which follows one ray at a time and starts another from any coin it hits. Slower shots are `Projectile`s told apart by `ShotKind`. Gun selection continues the numbering of `Tool`, so it is saved with the player; cooldowns are not.
 
 **Known limits.** Unsupported ground does not fall. Thin terrain features near caves can leave small floating fragments. Details smaller than about one unit cannot be represented.
 
@@ -89,7 +92,9 @@ Tools reach seven units. Crafting checks all ingredients before taking any. Thes
 
 SQLite stores versions, the seed, the player, inventory, beacons, and one binary record per edited column holding four bytes per changed sample. Untouched terrain is regenerated. Terrain, player, and inventory commit in one transaction, using write-ahead logging and `synchronous=FULL`. A damaged or unknown record is reported, never reinterpreted.
 
-Schema 4 with generator 3 adds ruins and items. Opening a schema 3 world first writes a `.v3-backup` copy. It then lists every 32-unit square holding edits, a beacon, or the player in the `settled` table. `Terrain` leaves those squares unchanged and fades the new biomes in between 12 and 60 units away from them, so old digging never ends up inside a new hill or wall. Item and material numbers are stored in saves, so both lists may only be appended to.
+Schema 5 adds one inventory record per gun, after writing a `.v4-backup` copy.
+
+Schema 4 with generator 3 added ruins and items. Opening a schema 3 world first writes a `.v3-backup` copy. It then lists every 32-unit square holding edits, a beacon, or the player in the `settled` table. `Terrain` leaves those squares unchanged and fades the new biomes in between 12 and 60 units away from them, so old digging never ends up inside a new hill or wall. Item and material numbers are stored in saves, so both lists may only be appended to.
 
 Schema 3 with generator 2 was the first smooth-terrain format. Block worlds (schemas 1 and 2) are refused before anything is written, because a block world has no faithful smooth equivalent. Any later change to generated terrain must bump `GeneratorVersion` and provide a migration.
 

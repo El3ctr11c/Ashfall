@@ -41,6 +41,7 @@ public:
     void settleBeacons(const World& world, double dt); // they fall when undermined
     void resetMotion();
     void damage(double amount, glm::dvec3 push = glm::dvec3(0.0));
+    void launch(double speed); // thrown upward, as by a nearby blast
     void heal(double amount);
     void respawn(glm::dvec3 position); // full health; inventory is kept
     [[nodiscard]] bool dead() const { return state_.health <= 0.0; }

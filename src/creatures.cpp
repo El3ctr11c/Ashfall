@@ -11,7 +11,12 @@ namespace {
 constexpr double Gravity = 24.0;
 constexpr double HuskDamage = 14.0, EmberDamage = 18.0;
 constexpr double BlastRadius = 3.6, BlastReach = 6.0, BlastDamage = 130.0;
-constexpr double StrikeDamage = 20.0, SlugDamage = 60.0, ParryDamage = 100.0;
+constexpr double StrikeDamage = 20.0, ParryDamage = 100.0, NailDamage = 7.0;
+constexpr double ChargeSelfDamage = 70.0, RocketSelfDamage = 25.0; // rockets may be ridden
+constexpr double CloseKill = 5.0;  // kills nearer than this heal, rewarding the risk
+constexpr double CoinSize = 0.45;  // generous, since coins are small and moving
+constexpr float BeamLife = 0.14F;
+constexpr std::size_t BeamLimit = 64;
 constexpr double ProjectileRadius = 0.25;
 constexpr double ForgetDistance = 48.0;
 constexpr glm::vec3 Blood{0.62F, 0.03F, 0.03F}, Fire{1.0F, 0.55F, 0.15F};
@@ -72,6 +77,9 @@ void Creatures::clear() {
     creatures_.clear();
     projectiles_.clear();
     particles_.clear();
+    beams_.clear();
+    news_.clear();
+    holding_ = false;
     spawnTimer_ = 4.0;
 }
 
@@ -161,7 +169,7 @@ void Creatures::stepEmber(const World& world, const Player& player, Creature& c,
             if (c.windup <= 0.0) {
                 c.windup = 0.0;
                 c.cooldown = roll(2.0, 3.2);
-                projectiles_.push_back({center, unit(offset) * 11.0, 5.0, false});
+                projectiles_.push_back({center, unit(offset) * 11.0, 5.0});
             }
         } else if (c.cooldown <= 0.0 && distance < 24.0 && !raycast(world, center, offset, distance)) {
             c.windup = 0.6;
@@ -173,30 +181,41 @@ void Creatures::stepEmber(const World& world, const Player& player, Creature& c,
 }
 
 void Creatures::stepProjectiles(World& world, Player& player, double dt) {
-    std::vector<glm::dvec3> blasts; // resolved after the loop
+    std::vector<std::pair<glm::dvec3, double>> blasts; // resolved after the loop
     for (auto& shot : projectiles_) {
+        const bool explosive = shot.kind == ShotKind::Charge || shot.kind == ShotKind::Rocket;
+        if (shot.kind == ShotKind::Rocket) {
+            if (roll(0, 1) < dt * 60.0) burst(shot.position, holding_ ? glm::vec3(0.5F, 0.8F, 1.0F) : Fire, 1, 1.0, true);
+            if (holding_) continue;
+        }
         shot.life -= dt;
-        if (shot.charge) shot.velocity.y -= 14.0 * dt;
+        if (shot.kind == ShotKind::Charge || shot.kind == ShotKind::Coin) shot.velocity.y -= 14.0 * dt;
         // Fast parried shots are subdivided so they cannot skip through a target.
         const int steps = std::max(1, static_cast<int>(std::ceil(glm::length(shot.velocity) * dt / 0.2)));
         for (int i = 0; i < steps && shot.life > 0.0; ++i) {
             shot.position += shot.velocity * (dt / steps);
             const bool ground = world.solid(shot.position);
             bool hit = ground;
-            if (shot.charge) {
+            if (shot.kind == ShotKind::Coin) {
+                if (ground) shot.life = 0.0;
+                continue;
+            }
+            if (explosive) {
                 for (const auto& c : creatures_) {
                     const auto& kind = info(c.kind);
                     hit |= boxDistance2(shot.position, c.position, kind.radius, kind.height) < ProjectileRadius * ProjectileRadius;
                 }
-                if (hit) { blasts.push_back(shot.position); shot.life = 0.0; }
+                if (hit) { blasts.emplace_back(shot.position, shot.kind == ShotKind::Rocket ? RocketSelfDamage : ChargeSelfDamage); shot.life = 0.0; }
                 continue;
             }
-            if (shot.reflected) {
+            const bool nail = shot.kind == ShotKind::Nail;
+            if (nail || shot.kind == ShotKind::Parried) {
                 for (auto& c : creatures_) {
                     const auto& kind = info(c.kind);
                     if (c.health <= 0.0 || boxDistance2(shot.position, c.position, kind.radius, kind.height) >
                                                ProjectileRadius * ProjectileRadius) continue;
-                    wound(c, ParryDamage, unit(shot.velocity));
+                    wound(c, nail ? NailDamage : ParryDamage, unit(shot.velocity), nail ? 0.5 : 7.0);
+                    news_ += reward(player, c);
                     hit = true;
                     break;
                 }
@@ -206,19 +225,19 @@ void Creatures::stepProjectiles(World& world, Player& player, double dt) {
                 hit = true;
             }
             if (hit) {
-                if (ground) {
+                if (ground && !nail) {
                     Brush crater;
                     crater.center = shot.position;
                     crater.radius = 1.4;
                     debris(world.sculpt(crater));
                 }
-                burst(shot.position, Fire, 14, 5.0, true);
+                burst(shot.position, Fire, nail ? 2 : 14, nail ? 2.5 : 5.0, true);
                 shot.life = 0.0;
             }
         }
     }
     std::erase_if(projectiles_, [](const Projectile& shot) { return shot.life <= 0.0; });
-    for (const auto& center : blasts) explode(world, player, center);
+    for (const auto& [center, selfDamage] : blasts) explode(world, player, center, selfDamage);
 }
 
 void Creatures::stepParticles(const World& world, double dt) {
@@ -229,6 +248,8 @@ void Creatures::stepParticles(const World& world, double dt) {
         if (world.solid(next)) p.velocity = glm::dvec3(0.0); // splatter sticks
         else p.position = next;
     }
+    for (auto& beam : beams_) beam.life -= static_cast<float>(dt);
+    std::erase_if(beams_, [](const Beam& beam) { return beam.life <= 0.0F; });
     std::erase_if(particles_, [](const Particle& p) { return p.life <= 0.0F; });
 }
 
@@ -281,12 +302,12 @@ void Creatures::reap() {
     std::erase_if(creatures_, [](const Creature& c) { return c.health <= 0.0; });
 }
 
-void Creatures::wound(Creature& c, double amount, glm::dvec3 direction) {
+void Creatures::wound(Creature& c, double amount, glm::dvec3 direction, double push) {
     c.health -= amount;
     c.hurt = 0.12;
     c.windup = 0.0; // a hit interrupts the attack it is answering
-    c.push += glm::dvec3(direction.x, 0, direction.z) * 7.0;
-    burst(c.position + glm::dvec3(0, info(c.kind).height * 0.65, 0), Blood, 12, 5.0);
+    c.push += glm::dvec3(direction.x, 0, direction.z) * push;
+    burst(c.position + glm::dvec3(0, info(c.kind).height * 0.65, 0), Blood, std::clamp(static_cast<int>(amount / 2.0), 2, 12), 5.0);
 }
 
 std::optional<CreatureHit> Creatures::aim(const World& world, const Player& player, double reach) const {
@@ -303,8 +324,11 @@ std::optional<CreatureHit> Creatures::aim(const World& world, const Player& play
     return best;
 }
 
-std::string Creatures::reward(Player& player, const Creature& c) {
-    if (c.health > 0.0) return {};
+std::string Creatures::reward(Player& player, Creature& c) {
+    if (c.health > 0.0 || c.paid) return {};
+    c.paid = true;
+    news_.clear(); // only the latest kill is announced
+    if (glm::length(c.position - player.feet()) < CloseKill) player.heal(20.0);
     player.gain(Item::Iron, 1.0);
     return std::string(info(c.kind).name) + " DESTROYED / +1 IRON";
 }
@@ -315,7 +339,6 @@ std::string Creatures::strike(const World& world, Player& player) {
     if (!target) return {};
     auto& c = creatures_[target->index];
     wound(c, StrikeDamage, player.direction());
-    if (c.health <= 0.0) player.heal(20.0); // only close kills heal, rewarding the risk
     return reward(player, c);
 }
 
@@ -323,8 +346,8 @@ bool Creatures::parry(const Player& player) {
     if (player.dead()) return false;
     for (auto& shot : projectiles_) {
         const glm::dvec3 offset = shot.position - player.eye();
-        if (shot.reflected || shot.charge || glm::length(offset) > 4.0 || glm::dot(unit(offset), player.direction()) < 0.6) continue;
-        shot.reflected = true;
+        if (shot.kind != ShotKind::Fireball || glm::length(offset) > 4.0 || glm::dot(unit(offset), player.direction()) < 0.6) continue;
+        shot.kind = ShotKind::Parried;
         shot.velocity = player.direction() * 32.0;
         shot.position = player.eye() + player.direction() * 0.5;
         shot.life = 3.0;
@@ -334,29 +357,78 @@ bool Creatures::parry(const Player& player) {
     return false;
 }
 
-std::string Creatures::fireSlug(World& world, Player& player) {
-    if (player.dead()) return {};
-    if (player.amount(Item::Iron) < 1.0) return "NEED 1 IRON TO FIRE";
-    player.amount(Item::Iron) -= 1.0;
-    const auto target = aim(world, player, SlugReach);
-    double length = SlugReach;
-    if (target) length = target->distance;
-    else if (const auto wall = raycast(world, player.eye(), player.direction(), SlugReach)) length = wall->distance;
-    for (double d = 1.0; d < length; d += 0.6) {
-        if (particles_.size() >= ParticleLimit) break;
-        particles_.push_back({player.eye() + player.direction() * d - glm::dvec3(0, 0.12, 0), {}, Fire, 0.03F, 0.18F, true});
+void Creatures::shoot(World& world, Player& player, glm::dvec3 direction, Hitscan shot) {
+    if (player.dead()) return;
+    glm::dvec3 origin = player.eye();
+    glm::dvec3 from = origin + direction * 1.3 + unit(glm::cross(direction, glm::dvec3(0, 1, 0))) * 0.28 - glm::dvec3(0, 0.20, 0);
+    constexpr int MaxBounces = 8;
+    for (int bounce = 0; bounce <= MaxBounces; ++bounce) {
+        double end = shot.reach;
+        bool ground = false;
+        if (const auto wall = raycast(world, origin, direction, end)) { end = wall->distance; ground = true; }
+        Projectile* struck = nullptr;
+        for (auto& other : projectiles_) {
+            if (other.life <= 0.0 || (other.kind != ShotKind::Coin && other.kind != ShotKind::Charge && other.kind != ShotKind::Rocket)) continue;
+            const glm::dvec3 offset = other.position - origin;
+            const double along = glm::dot(offset, direction);
+            if (along < 0.3 || along >= end || glm::length(offset - direction * along) > CoinSize) continue;
+            end = along;
+            ground = false;
+            struck = &other;
+        }
+        const auto distanceTo = [&](const Creature& c) -> std::optional<double> {
+            const auto& kind = info(c.kind);
+            if (c.health <= 0.0) return std::nullopt;
+            const auto d = rayBox(origin, direction, c.position - glm::dvec3(kind.radius, 0, kind.radius), c.position + glm::dvec3(kind.radius, kind.height, kind.radius));
+            return d && *d <= end ? d : std::nullopt;
+        };
+        const auto hurt = [&](Creature& c, double distance) {
+            const double height = (origin + direction * distance).y - c.position.y;
+            const bool head = c.kind == CreatureKind::Husk && height > info(c.kind).height * 0.72;
+            wound(c, shot.damage * (head ? shot.weakSpot : 1.0), direction, shot.push);
+            news_ += reward(player, c);
+        };
+        if (shot.pierces) {
+            for (auto& c : creatures_) if (const auto d = distanceTo(c)) hurt(c, *d);
+        } else {
+            Creature* nearest = nullptr;
+            for (auto& c : creatures_) if (const auto d = distanceTo(c)) { nearest = &c; end = *d; }
+            if (nearest) { hurt(*nearest, end); struck = nullptr; ground = false; }
+        }
+        const glm::dvec3 to = origin + direction * end;
+        if (beams_.size() < BeamLimit) beams_.push_back({from, to, shot.color, shot.width, BeamLife});
+        if (!struck) {
+            if (!ground) return;
+            burst(to - direction * 0.1, Fire, 4, 5.0, true);
+            for (int i = 0; i < shot.tunnel && shot.carve > 0.0; ++i) {
+                Brush hole;
+                hole.center = to + direction * (i * shot.carve * 0.8);
+                hole.radius = shot.carve;
+                debris(world.sculpt(hole));
+            }
+            return;
+        }
+        struck->life = 0.0;
+        const glm::dvec3 place = struck->position;
+        const auto kind = struck->kind;
+        std::erase_if(projectiles_, [](const Projectile& other) { return other.life <= 0.0; });
+        if (kind != ShotKind::Coin) { explode(world, player, place, kind == ShotKind::Rocket ? RocketSelfDamage : ChargeSelfDamage); return; }
+        burst(place, {1.0F, 0.85F, 0.3F}, 8, 5.0, true);
+        shot.damage *= 2.0;
+        // Another coin first, so a chain keeps growing, then whatever is alive.
+        std::optional<glm::dvec3> target;
+        double best = shot.reach;
+        const auto consider = [&](glm::dvec3 candidate) {
+            const double distance = glm::length(candidate - place);
+            if (distance < 0.3 || distance >= best || raycast(world, place, candidate - place, distance)) return;
+            best = distance;
+            target = candidate;
+        };
+        for (const auto& other : projectiles_) if (other.kind == ShotKind::Coin) consider(other.position);
+        if (!target) for (const auto& c : creatures_) if (c.health > 0.0) consider(c.position + glm::dvec3(0, info(c.kind).height * 0.6, 0));
+        origin = from = place;
+        if (target) direction = unit(*target - place);
     }
-    burst(player.eye() + player.direction() * std::max(0.0, length - 0.1), Fire, 10, 5.0, true);
-    if (!target && length < SlugReach) {
-        Brush hole;
-        hole.center = player.eye() + player.direction() * length;
-        hole.radius = 1.1;
-        debris(world.sculpt(hole));
-    }
-    if (!target) return {};
-    auto& c = creatures_[target->index];
-    wound(c, SlugDamage, player.direction());
-    return reward(player, c);
 }
 
 std::string Creatures::throwCharge(Player& player) {
@@ -367,12 +439,12 @@ std::string Creatures::throwCharge(Player& player) {
     shot.position = player.eye() + player.direction() * 0.6;
     shot.velocity = player.direction() * 16.0 + glm::dvec3(0, 2.5, 0);
     shot.life = 10.0;
-    shot.charge = true;
+    shot.kind = ShotKind::Charge;
     projectiles_.push_back(shot);
     return {};
 }
 
-void Creatures::explode(World& world, Player& player, glm::dvec3 center) {
+void Creatures::explode(World& world, Player& player, glm::dvec3 center, double selfDamage) {
     Brush crater;
     crater.center = center;
     crater.radius = BlastRadius;
@@ -380,11 +452,17 @@ void Creatures::explode(World& world, Player& player, glm::dvec3 center) {
     const auto strength = [&](glm::dvec3 target) { return std::clamp(1.0 - glm::length(target - center) / BlastReach, 0.0, 1.0); };
     for (auto& c : creatures_) {
         const auto middle = c.position + glm::dvec3(0, info(c.kind).height / 2, 0);
-        if (const double s = strength(middle); s > 0.0) wound(c, BlastDamage * s, unit(middle - center));
+        if (const double s = strength(middle); s > 0.0 && c.health > 0.0) {
+            wound(c, BlastDamage * s, unit(middle - center));
+            news_ += reward(player, c);
+        }
     }
     const auto middle = player.feet() + glm::dvec3(0, Player::Height / 2, 0);
     const auto away = middle - center;
-    if (const double s = strength(middle); s > 0.0) player.damage(70.0 * s, unit({away.x, 0, away.z}) * (14.0 * s));
+    if (const double s = strength(middle); s > 0.0) {
+        player.damage(selfDamage * s, unit({away.x, 0, away.z}) * (14.0 * s * std::hypot(unit(away).x, unit(away).z)));
+        player.launch(17.0 * s * unit(away, {0, 1, 0}).y); // a blast underfoot throws the player into the air
+    }
     burst(center, Fire, 70, 13.0, true);
     burst(center, {0.45F, 0.26F, 0.20F}, 60, 10.0);
 }
