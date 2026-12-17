@@ -49,6 +49,17 @@ Arguments arguments(int argc,char** argv) {
     }
     return args;
 }
+// Game files are found from any starting folder: here, beside the program, or above its
+// build folder. Saves are different and always stay relative to the starting folder.
+std::filesystem::path locate(const std::filesystem::path& file,const char* program) {
+    std::error_code error;
+    if(std::filesystem::exists(file,error)) return file;
+    auto self=std::filesystem::canonical("/proc/self/exe",error);
+    if(error) self=std::filesystem::absolute(program,error);
+    for(const auto& folder:{self.parent_path(),self.parent_path().parent_path()})
+        if(std::filesystem::exists(folder/file,error)) return folder/file;
+    return file;
+}
 struct GlfwSession {
     GlfwSession() {
         glfwSetErrorCallback([](int code,const char* message){std::cerr<<"GLFW "<<code<<": "<<message<<'\n';});
@@ -154,8 +165,8 @@ void screenshot(const std::filesystem::path& path,int width,int height) {
         file.write(reinterpret_cast<const char*>(data.data()+static_cast<std::size_t>(y)*width*3),width*3);
     if(!file) throw std::runtime_error("Failed writing screenshot");
 }
-int run(const Arguments& args) {
-    Config config=Config::load(args.config,args.configRequired);
+int run(const Arguments& args,const char* program) {
+    Config config=Config::load(args.configRequired?args.config:locate(args.config,program),args.configRequired);
     if(!args.save.empty()) config.savePath=args.save;
     if(args.noVsync || args.benchmark>0) config.vsync=false;
     GlfwSession glfw;
@@ -164,9 +175,30 @@ int run(const Arguments& args) {
     Input input;bindInput(window.get(),input);
     Session session(config);
     Renderer renderer(session.world->terrain());
+    // A broken or missing model never stops the game; it falls back to first person.
+    const auto characters=findCharacters(locate("assets/characters",program));
+    std::optional<CharacterModel> model;
+    CharacterAnimator animator;
+    ChaseCamera camera;
+    CharacterView view;
+    std::size_t chosen=0;
+    enum class View {Far, Near, FirstPerson};
+    View perspective=config.thirdPerson?View::Far:View::FirstPerson;
+    const auto wear=[&](std::size_t index) {
+        try {
+            model=CharacterModel::load(characters[index]);
+            renderer.setCharacter(*model);
+            chosen=index;
+            return true;
+        } catch(const std::exception& e) {std::cerr<<e.what()<<'\n';return false;}
+    };
+    for(std::size_t i=0;i<characters.size();++i) if(characters[i].stem()==config.character) wear(i);
+    for(std::size_t i=0;i<characters.size() && !model;++i) wear(i);
+    if(!model) std::cout<<"No character models in assets/characters; playing in first person. See README.md.\n";
     std::cout<<"World seed "<<session.store.seed()<<", save "<<config.savePath
              <<", radius "<<config.viewRadius<<", workers "<<config.workers<<'\n';
     HudState hud;hud.radius=config.viewRadius;
+    if(model) hud.credit="CHARACTER MODELS BY @EVANCIAO";
     hud.message="DIG IN BEFORE DARK. FIND IRON AND CRYSTAL BELOW.";
     double messageUntil=glfwGetTime()+9;
     double previous=glfwGetTime(),start=previous,autosaveAt=previous+config.autosaveSeconds;
@@ -199,6 +231,14 @@ int run(const Arguments& args) {
         hud.paused=!input.captured;
         if(pressed(GLFW_KEY_F1)) hud.help=!hud.help;
         if(pressed(GLFW_KEY_F3)) hud.debug=!hud.debug;
+        if(pressed(GLFW_KEY_V)) {
+            if(model) perspective=static_cast<View>((static_cast<int>(perspective)+1)%3);
+            else message("NO CHARACTER MODELS - SEE README");
+        }
+        if(pressed(GLFW_KEY_C) && characters.size()>1) {
+            const bool changed=wear((chosen+1)%characters.size());
+            message(changed?"CHARACTER: "+model->name:"THAT CHARACTER COULD NOT BE LOADED");
+        }
         if(pressed(GLFW_KEY_F5)) {save();autosaveAt=now+config.autosaveSeconds;}
         if(pressed(GLFW_KEY_F9)) {
             try {
@@ -300,7 +340,18 @@ int run(const Arguments& args) {
         renderer.sync(session.world->takeMeshUpdates(),resident);
         int width=0,height=0;glfwGetFramebufferSize(window.get(),&width,&height);
         if(width==0||height==0) {glfwWaitEventsTimeout(0.1);previous=glfwGetTime();continue;}
-        renderer.draw(session.player,width,height,{config.renderScale,config.colorLevels,config.dither},hud,&session.creatures);
+        const bool outside=perspective!=View::FirstPerson && model.has_value();
+        if(outside) {
+            const double step=hud.paused?0.0:dt;
+            const auto button=[&](int which){return glfwGetMouseButton(window.get(),which)==GLFW_PRESS;};
+            const bool acting=!resumed && (button(GLFW_MOUSE_BUTTON_LEFT) || button(GLFW_MOUSE_BUTTON_RIGHT) || held(GLFW_KEY_F));
+            animator.update(session.player,hud.working,acting,step);
+            camera.update(*session.world,session.player,animator.engaged(),step,perspective==View::Near?ChaseCamera::Near:ChaseCamera::Far);
+            view.camera=camera.position();view.aim=camera.aim();view.visible=!camera.crowded();
+            view.pose=animator.pose(*model);
+            view.exposure+=(static_cast<float>(session.world->exposure(session.player.eye()))-view.exposure)*static_cast<float>(1.0-std::exp(-8.0*step));
+        }
+        renderer.draw(session.player,width,height,{config.renderScale,config.colorLevels,config.dither},hud,&session.creatures,outside?&view:nullptr);
         ++frames;
         if(!args.screenshot.empty() && frames==(args.frames>0?args.frames:120)) screenshot(args.screenshot,width,height);
         glfwSwapBuffers(window.get());
@@ -334,10 +385,11 @@ int main(int argc,char** argv) {
                  <<"  raise ground, flatten, place beacon, throw charge. [ and ]: brush size.\n"
                  <<"Left mouse also strikes creatures, parries shots, and packs up beacons.\n"
                  <<"F: fire one iron. R: build beacon. G: build charge.\n"
+                 <<"V: far, close, or first-person view. C: change character.\n"
                  <<"F1: guide. F3: stats. F5: save. F9: discard unsaved progress and reload.\n"
                  <<"Esc: pause / release mouse. Q while paused: save and quit.\n";
         return 0;
     }
-    try {return run(arguments(argc,argv));}
+    try {return run(arguments(argc,argv),argv[0]);}
     catch(const std::exception& e) {std::cerr<<"ASHFALL: "<<e.what()<<'\n';return 1;}
 }

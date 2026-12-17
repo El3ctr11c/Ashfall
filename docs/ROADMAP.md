@@ -20,6 +20,7 @@ Not implemented: multiplayer, farming, audio, collapsing terrain, water, machine
 
 - Health, fall damage, delayed regeneration, death, and respawn at the newest beacon. Policy: the player keeps all items.
 - Night and cave creatures (Husk, Ember), strikes, parries, and an iron-powered ranged shot.
+- Third-person view with rigged player characters, animated in code.
 
 **Remaining:**
 

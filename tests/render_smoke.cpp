@@ -112,6 +112,24 @@ int main(int argc,char** argv) {
             for(int y=height-1;y>=0;--y) file.write(reinterpret_cast<const char*>(pixels.data()+y*width*3),width*3);
             if(!file) throw std::runtime_error("Could not write smoke screenshot");
         }
+        // A character made of one triangle per bone, drawn from a camera behind the player.
+        CharacterModel model;model.layers=1;
+        model.pixels.assign(std::size_t{256}*256*4,255);
+        for(std::size_t i=0;i<BoneCount;++i) {
+            model.joints[i]=glm::vec3(0,0.1F*static_cast<float>(i),0.1F);
+            for(int corner=0;corner<3;++corner) {
+                CharacterVertex v{model.joints[i]+glm::vec3(0,corner==1?0.3F:0.0F,corner==2?0.3F:0.0F),glm::vec3(0.5F,0.5F,0),{static_cast<std::uint8_t>(i),0,0,0},{255,0,0,0}};
+                model.indices.push_back(static_cast<std::uint16_t>(model.vertices.size()));model.vertices.push_back(v);
+            }
+        }
+        renderer.setCharacter(model);renderer.setCharacter(model); // switching reuses the buffers
+        CharacterAnimator animator;animator.update(player,true,true,0.016);
+        CharacterView view;view.camera=player.eye()-player.direction()*3.0;view.aim=player.eye()+player.direction()*9.0;view.pose=animator.pose(model);
+        view.visible=false;renderer.draw(player,width,height,{},hud,&creatures,&view);
+        const auto hidden=renderer.stats().triangles;
+        view.visible=true;renderer.draw(player,width,height,{},hud,&creatures,&view);
+        if(renderer.stats().triangles<hidden+BoneCount) throw std::runtime_error("Character was not submitted");
+        if(const auto error=glGetError();error!=GL_NO_ERROR) throw std::runtime_error("OpenGL character error: "+std::to_string(error));
         Player fallen(state);fallen.damage(1000);
         renderer.draw(fallen,width,height,{},hud,&creatures);
         // Exercise resize, pause UI, and GPU chunk eviction, not just shader compilation.

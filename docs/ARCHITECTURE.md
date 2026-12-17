@@ -26,9 +26,11 @@ There is no Vulkan backend. The client requests an OpenGL 3.3 core context, then
 | `src/persistence.cpp` | SQLite schema, validation, changed columns, atomic checkpoints |
 | `src/player.cpp` | Movement, health, terrain tools, crafting, beacons |
 | `src/creatures.cpp` | Creature spawning and behavior, projectiles, explosions, particles |
+| `src/character.cpp` | Character files, animation, third-person camera |
 | `src/renderer.cpp` | GPU resources, lighting, distant landscape, placeholder models, HUD |
 | `src/config.cpp`, `config/t420.cfg` | Validated runtime configuration and laptop settings |
 | `src/main.cpp` | Window and input, fixed-step scheduling, session reload, rendered benchmark |
+| `tools/export_character.py` | Blender to `.char` exporter |
 | `tests/`, `tools/benchmark.cpp` | Regression tests, renderer smoke test, CPU terrain timings |
 
 `ashfall_core` depends on GLM, SQLite, and threads, and never on a window or graphics context. `ashfall_render` adds OpenGL and GLEW. The `ashfall` executable adds GLFW. Creatures, projectiles, and particles are small bounded vectors owned by one object; there is no ECS.
@@ -62,6 +64,14 @@ Each column has a revision and each job a ticket. Generated data that misses a n
 The scene renders below window resolution and is then upscaled, graded, and reduced to a few dithered colors; see [ART_DIRECTION.md](ART_DIRECTION.md). Facet normals come from screen derivatives, so vertices are shared. Light is a sun-following key light scaled by cave darkness, plus up to four beacons and the player's work light, evaluated per vertex. There are no shadow maps.
 
 Beyond the streamed columns, a mesh with one height every eight units covers 20 columns in each direction. It leaves out columns that have detailed terrain and uses skirts to hide the seams. It shows natural ground only: edits are not visible from beyond the streaming radius.
+
+## Player characters
+
+`tools/export_character.py` runs inside Blender. It applies modifiers, reduces the Rigify rig to the 20 bones in `character.hpp`, scales the model to 1.72 units, and writes geometry and textures to one binary `.char` file. The game therefore needs no glTF, JSON, or PNG code. Files are checked when loaded, and a bad one is skipped.
+
+The source files contain no movement clips, so `CharacterAnimator` computes poses from how the player actually moved. Skinning runs on the GPU.
+
+The player's yaw and pitch are the view direction. The body is only visual: `CharacterAnimator` turns it toward travel, or toward the view for about a second after acting. Gameplay always aims from the player's eyes, in both views. In third person the crosshair is drawn where that line of sight lands, so it can sit slightly off the screen center. `ChaseCamera` shortens its distance to stay out of the ground.
 
 ## Simulation and interactions
 

@@ -1,6 +1,6 @@
 # Art direction
 
-Two references guide the look. ULTRAKILL inspires the rendering: chunky low-resolution 3D, crushed color, harsh light, and a red-on-black palette. Astroneer inspires the land: smooth, faceted, colorful ground that can be reshaped anywhere. All assets are original; nothing from either game is used.
+Two references guide the look. ULTRAKILL inspires the rendering: chunky low-resolution 3D, crushed color, harsh light, and a red-on-black palette. Astroneer inspires the land: smooth, faceted, colorful ground that can be reshaped anywhere. Nothing from either game is used. The player characters are licensed models by @evanciao; everything else is original.
 
 ## Implemented
 
@@ -16,17 +16,17 @@ Two references guide the look. ULTRAKILL inspires the rendering: chunky low-reso
 
 Everything uses PS1-style vertex wobble, snapping to whole scene pixels. Terrain can now do this too, because its surface has no gaps for the effect to open.
 
-## Character models (not implemented yet)
+## Character models
 
-The Husk and Ember are placeholders assembled from tapered boxes in `ModelBuilder::creature` in `src/renderer.cpp`, and are animated in code. Authored models should replace that function. Collision sizes live in `info(CreatureKind)` in `src/creatures.cpp`: the Husk is 0.7 wide and 1.9 tall, the Ember 0.8 by 0.8.
+**Player:** neto and rn-miku, exported with `tools/export_characters.sh` and animated in code. See [ARCHITECTURE.md](ARCHITECTURE.md). Their lighting is biased toward the key light so painted faces stay readable.
 
-The game has no model loader, skinning, or animation. The plan is to keep `.blend` files as sources and export them to glTF binary (`.glb`), which carries the mesh, skeleton, clips, and textures together.
+**Creatures:** the Husk and Ember are still placeholders built from tapered boxes in `ModelBuilder::creature`. Collision sizes are in `info(CreatureKind)` in `src/creatures.cpp`: the Husk is 0.7 wide and 1.9 tall, the Ember 0.8 by 0.8.
 
-Starting guidelines for models, to be revised against the first real file:
+What the exporter expects from a model:
 
-- **Scale:** 1 Blender unit = 1 world unit. The player is 1.8 units tall. Apply scale and rotation before export.
-- **Orientation:** Z up, facing -Y in Blender, with the origin on the floor between the feet.
-- **Geometry:** roughly 500–2,000 triangles, with strong silhouettes and visible facets.
-- **Textures:** one 64×64 to 256×256 image per character, painted with hard pixels. Bake any procedural materials, because shader node setups do not export.
-- **Rig:** one armature, at most 4 bone influences per vertex, and ideally 40 bones or fewer.
-- **Animation:** one named action per clip, such as `idle`, `walk`, `attack`, and `death`. The Husk raises its arms for 0.35 seconds before hitting, so its attack clip should land at that moment.
+- **Orientation:** Z up, facing -Y in Blender, standing at the origin.
+- **Rig:** Rigify deform bones (`DEF-*`). New bone names need a line in `RULES`.
+- **Geometry:** about 500–3,000 triangles, with visible facets.
+- **Textures:** the first image in each material, up to 256×256, with hard cut-out transparency. Shader node effects are ignored.
+
+Not supported yet: authored animation clips, changing facial expressions, finger poses, and alternative textures.

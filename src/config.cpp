@@ -62,6 +62,8 @@ Config Config::load(const std::filesystem::path& path, bool required) {
             }
             else if (key == "dither") c.dither = boolean(value);
             else if (key == "creatures") c.creatures = boolean(value);
+            else if (key == "character" && !value.empty()) c.character = value;
+            else if (key == "third_person") c.thirdPerson = boolean(value);
             else if (key == "vsync") c.vsync = boolean(value);
             else if (key == "sensitivity") c.sensitivity = number(value, 0.01, 1.0);
             else if (key == "autosave_seconds") c.autosaveSeconds = number(value, 5, 600);

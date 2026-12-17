@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <filesystem>
+#include <string>
 namespace ashfall {
 struct Config {
     int width = 1280, height = 720;
@@ -14,6 +15,8 @@ struct Config {
     double sensitivity = 0.10;
     double autosaveSeconds = 30.0;
     double dayLengthSeconds = 1200.0;
+    std::string character = "neto"; // file name in assets/characters, without .char
+    bool thirdPerson = true;        // only applies when a character is available
     std::uint32_t seed = 420;
     std::filesystem::path savePath = "saves/frontier.sqlite3";
     static Config load(const std::filesystem::path& path, bool required = false);

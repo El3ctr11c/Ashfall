@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <limits>
 #include <stdexcept>
@@ -36,6 +37,8 @@ GLuint program(const char* vs, const char* fs) {
     glAttachShader(id, vertex); glAttachShader(id, fragment);
     glBindAttribLocation(id, 0, "aPosition");
     glBindAttribLocation(id, 1, "aDetail");
+    glBindAttribLocation(id, 2, "aBones");
+    glBindAttribLocation(id, 3, "aWeights");
     glLinkProgram(id);
     glDeleteShader(vertex); glDeleteShader(fragment);
     GLint ok = 0;
@@ -239,6 +242,42 @@ void main() {
     color = vec4(applyFog(lit, vRelative, abs(vExposure)), 1.0);
 }
 )GLSL";
+// Textured, skinned characters. Bones already include the player's position.
+constexpr const char* CharacterVertexShader = "#version 140\n" ASHFALL_VERTEX_COMMON R"GLSL(
+in vec3 aPosition;
+in vec3 aDetail; // u, v, layer
+in vec4 aBones;
+in vec4 aWeights;
+uniform mat4 uBones[20];
+out vec3 vTexture;
+out vec3 vRelative;
+out vec3 vLamp;
+void main() {
+    mat4 skin = uBones[int(aBones.x)] * aWeights.x + uBones[int(aBones.y)] * aWeights.y +
+                uBones[int(aBones.z)] * aWeights.z + uBones[int(aBones.w)] * aWeights.w;
+    vec3 p = (skin * vec4(aPosition, 1.0)).xyz;
+    vTexture = aDetail;
+    vRelative = p - uEye;
+    vLamp = lampLight(p);
+    gl_Position = project(p);
+}
+)GLSL";
+static_assert(BoneCount == 20, "uBones in CharacterVertexShader must match");
+constexpr const char* CharacterFragment = "#version 140\n" ASHFALL_FRAGMENT_COMMON R"GLSL(
+uniform sampler2DArray uSkin;
+uniform float uExposure;
+in vec3 vTexture;
+in vec3 vRelative;
+in vec3 vLamp;
+out vec4 color;
+void main() {
+    vec4 skin = texture(uSkin, vTexture);
+    if (skin.a < 0.5) discard; // hair and lace have hard cut-out edges
+    vec3 normal = normalize(cross(dFdx(vRelative), dFdy(vRelative)));
+    normal = normalize(normal + uKey * 0.8); // painted faces stay readable in shadow
+    color = vec4(applyFog(shadeSurface(skin.rgb, normal, uExposure, vLamp), vRelative, uExposure), 1.0);
+}
+)GLSL";
 constexpr const char* UiVertex = R"GLSL(#version 140
 in vec2 aPosition;
 in vec4 aDetail;
@@ -340,6 +379,7 @@ Glyph glyph(char c) {
     case '[': return {14,8,8,8,8,8,14}; case ']': return {14,2,2,2,2,2,14};
     case '(': return {2,4,8,8,8,4,2}; case ')': return {8,4,2,2,2,4,8};
     case '!': return {4,4,4,4,4,0,4}; case '_': return {0,0,0,0,0,0,31};
+    case '@': return {14,17,23,21,23,16,14};
     case '%': return {17,2,4,4,8,16,17}; case '=': return {0,0,31,0,31,0,0};
     default: return {};
     }
@@ -538,13 +578,16 @@ struct Renderer::Impl {
     int sceneWidth{}, sceneHeight{};
     // Uniforms shared by the terrain and model programs.
     struct SceneLocations { GLint vp{}, eye{}, snap{}, lamps{}, horizon{}, zenith{}, day{}, range{}, key{}, offset{}; };
-    SceneLocations terrainLocations, modelLocations;
+    SceneLocations terrainLocations, modelLocations, characterLocations;
     GLint skyInverseLocation{}, skySunLocation{}, skyHorizonLocation{}, skyZenithLocation{};
     GLint postLevelsLocation{}, postDitherLocation{};
     GLint uiSizeLocation{}, lineVpLocation{};
     std::unordered_map<ChunkPos, GpuMesh, ChunkHash> meshes;
     std::vector<UiVertexData> ui;
     std::vector<ModelVertex> models;
+    GLuint characterProgram{}, characterVao{}, characterVbo{}, characterEbo{}, characterSkin{};
+    GLint bonesLocation{}, exposureLocation{};
+    GLsizei characterCount = 0;
     RenderStats statistics;
     // Low-detail landscape beyond the streamed columns, drawn as 16-unit patches.
     static constexpr int FarReach = 20, FarStep = 8, FarSide = FarReach * 2 * ChunkSize / FarStep + 3;
@@ -559,6 +602,8 @@ struct Renderer::Impl {
     ~Impl() {
         glDeleteProgram(terrainProgram); glDeleteProgram(uiProgram); glDeleteProgram(lineProgram);
         glDeleteProgram(modelProgram); glDeleteBuffers(1,&modelVbo); glDeleteVertexArrays(1,&modelVao);
+        glDeleteProgram(characterProgram); glDeleteVertexArrays(1,&characterVao); glDeleteTextures(1,&characterSkin);
+        glDeleteBuffers(1,&characterVbo); glDeleteBuffers(1,&characterEbo);
         glDeleteProgram(skyProgram); glDeleteProgram(postProgram); glDeleteVertexArrays(1,&screenVao);
         glDeleteBuffers(1,&farVbo); glDeleteBuffers(1,&farEbo); glDeleteVertexArrays(1,&farVao);
         glDeleteTextures(1,&tiles); glDeleteTextures(1,&colorTexture);
@@ -569,6 +614,7 @@ struct Renderer::Impl {
     void initialize() {
         terrainProgram = program(WorldVertex, WorldFragment);
         modelProgram = program(ModelVertexShader, ModelFragment);
+        characterProgram = program(CharacterVertexShader, CharacterFragment);
         skyProgram = program(ScreenVertex, SkyFragment);
         postProgram = program(ScreenVertex, PostFragment);
         uiProgram = program(UiVertex, UiFragment);
@@ -580,6 +626,11 @@ struct Renderer::Impl {
         };
         terrainLocations = locate(terrainProgram);
         modelLocations = locate(modelProgram);
+        characterLocations = locate(characterProgram);
+        bonesLocation = glGetUniformLocation(characterProgram,"uBones");
+        exposureLocation = glGetUniformLocation(characterProgram,"uExposure");
+        glUseProgram(characterProgram);
+        glUniform1i(glGetUniformLocation(characterProgram,"uSkin"),0);
         skyInverseLocation = glGetUniformLocation(skyProgram,"uInverseView");
         skySunLocation = glGetUniformLocation(skyProgram,"uSun");
         skyHorizonLocation = glGetUniformLocation(skyProgram,"uHorizon");
@@ -759,7 +810,41 @@ struct Renderer::Impl {
         glDrawArrays(GL_TRIANGLES,0,static_cast<GLsizei>(models.size()));
         ++statistics.drawCalls; statistics.triangles+=models.size()/3;
     }
-    void hud(const Player& player,int width,int height,const HudState& state) {
+    void loadCharacter(const CharacterModel& model) {
+        if(!characterVao) {
+            glGenVertexArrays(1,&characterVao); glGenBuffers(1,&characterVbo);
+            glGenBuffers(1,&characterEbo); glGenTextures(1,&characterSkin);
+        }
+        glBindVertexArray(characterVao);
+        glBindBuffer(GL_ARRAY_BUFFER,characterVbo); fill(GL_ARRAY_BUFFER,model.vertices,GL_STATIC_DRAW);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,characterEbo); fill(GL_ELEMENT_ARRAY_BUFFER,model.indices,GL_STATIC_DRAW);
+        for(GLuint i=0;i<4;++i) glEnableVertexAttribArray(i);
+        const auto at=[](std::size_t offset) { return reinterpret_cast<void*>(offset); };
+        glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,sizeof(CharacterVertex),nullptr);
+        glVertexAttribPointer(1,3,GL_FLOAT,GL_FALSE,sizeof(CharacterVertex),at(offsetof(CharacterVertex,texture)));
+        glVertexAttribPointer(2,4,GL_UNSIGNED_BYTE,GL_FALSE,sizeof(CharacterVertex),at(offsetof(CharacterVertex,bones)));
+        glVertexAttribPointer(3,4,GL_UNSIGNED_BYTE,GL_TRUE,sizeof(CharacterVertex),at(offsetof(CharacterVertex,weights)));
+        glBindVertexArray(0);
+        glBindTexture(GL_TEXTURE_2D_ARRAY,characterSkin);
+        glPixelStorei(GL_UNPACK_ALIGNMENT,1);
+        glTexImage3D(GL_TEXTURE_2D_ARRAY,0,GL_RGBA8,CharacterModel::TextureSize,CharacterModel::TextureSize,model.layers,0,GL_RGBA,GL_UNSIGNED_BYTE,model.pixels.data());
+        glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+        characterCount=static_cast<GLsizei>(model.indices.size());
+    }
+    void drawCharacter(const CharacterView& view,glm::vec3 feet) {
+        std::array<glm::mat4,BoneCount> bones=view.pose.bones;
+        for(auto& bone:bones) bone=glm::translate(glm::mat4(1.0F),feet)*bone;
+        glUseProgram(characterProgram);
+        glUniformMatrix4fv(bonesLocation,static_cast<GLsizei>(BoneCount),GL_FALSE,glm::value_ptr(bones[0]));
+        glUniform1f(exposureLocation,view.exposure);
+        glBindTexture(GL_TEXTURE_2D_ARRAY,characterSkin); glBindVertexArray(characterVao);
+        glDisable(GL_CULL_FACE); // hair, sleeves, and skirts are single sheets seen from both sides
+        glDrawElements(GL_TRIANGLES,characterCount,GL_UNSIGNED_SHORT,nullptr);
+        glEnable(GL_CULL_FACE);
+        ++statistics.drawCalls; statistics.triangles+=static_cast<std::size_t>(characterCount)/3;
+    }
+    void hud(const Player& player,int width,int height,const HudState& state,glm::vec2 cross) {
         ui.clear();
         // One UI unit is one window pixel: fractional scaling drops bitmap font rows.
         const float w=static_cast<float>(width),h=static_cast<float>(height);
@@ -770,18 +855,19 @@ struct Renderer::Impl {
         const float fpsWidth=static_cast<float>(std::string_view(buffer).size())*12+26;
         rect(w-20-fpsWidth,20,fpsWidth,44,Panel); text(w-6-fpsWidth,34,buffer,2,state.fps>=58?Ink:Accent);
         if(state.help && !state.paused) {
-            rect(20,106,284,164,Panel);
+            rect(20,106,284,182,Panel);
             text(34,120,"FIELD GUIDE",2,Accent);
             text(34,147,"WASD MOVE  /  MOUSE LOOK",1.5F);
             text(34,165,"SPACE JUMP  /  SHIFT SPRINT",1.5F);
             text(34,183,"LMB DIG  /  RMB USE TOOL",1.5F);
             text(34,201,"LMB STRIKE  /  PARRY SHOTS",1.5F);
             text(34,219,"F FIRE IRON  /  [ ] BRUSH",1.5F);
-            text(34,237,"1-4 TOOL  /  F1 HIDE GUIDE",1.5F);
+            text(34,237,"V VIEW  /  C CHARACTER",1.5F);
+            text(34,255,"1-4 TOOL  /  F1 HIDE GUIDE",1.5F);
         }
         if(state.debug) {
-            rect(20,state.help?284:106,370,103,Panel);
-            const float y=state.help?296.0F:118.0F;
+            rect(20,state.help?302:106,370,103,Panel);
+            const float y=state.help?314.0F:118.0F;
             std::snprintf(buffer,sizeof(buffer),"XYZ %.1F %.1F %.1F",player.state().x,player.state().y,player.state().z);
             text(32,y,buffer,1.5F);
             std::snprintf(buffer,sizeof(buffer),"CHUNKS %zu  JOBS %zu  EDITS %zu",state.world.resident,state.world.pending,state.world.dirtyEdits);
@@ -825,13 +911,13 @@ struct Renderer::Impl {
         const std::string right="F5 SAVE  /  F9 RELOAD  /  ESC PAUSE";
         text(w-static_cast<float>(right.size())*6-20,hintY,right,1,Ink);
         if(!state.paused && !player.dead()) {
-            rect(w/2-6,h/2,4,1,Ink); rect(w/2+3,h/2,4,1,Ink);
-            rect(w/2,h/2-6,1,4,Ink); rect(w/2,h/2+3,1,4,Ink);
+            rect(cross.x-6,cross.y,4,1,Ink); rect(cross.x+3,cross.y,4,1,Ink);
+            rect(cross.x,cross.y-6,1,4,Ink); rect(cross.x,cross.y+3,1,4,Ink);
             if(!state.enemy.empty()) {
-                centered(w/2,h/2+26,state.enemy,1.5F,Accent);
-                rect(w/2-42,h/2+45,84,4,Panel); rect(w/2-42,h/2+45,84*state.enemyHealth,4,Accent);
+                centered(cross.x,cross.y+26,state.enemy,1.5F,Accent);
+                rect(cross.x-42,cross.y+45,84,4,Panel); rect(cross.x-42,cross.y+45,84*state.enemyHealth,4,Accent);
             } else if(state.target) {
-                centered(w/2,h/2+26,info(state.target->material).name,1.5F);
+                centered(cross.x,cross.y+26,info(state.target->material).name,1.5F);
             }
         }
         if(!state.message.empty()) {
@@ -856,7 +942,8 @@ struct Renderer::Impl {
             centered(w/2,h/2+9,"F9   RELOAD LAST CHECKPOINT",2);
             centered(w/2,h/2+42,"F3   PERFORMANCE DETAILS",2);
             centered(w/2,h/2+75,"Q   SAVE AND QUIT",2);
-            centered(w/2,h/2+116,"SHAPE SOMETHING THAT OUTLASTS YOU.",1.5F,Muted);
+            centered(w/2,h/2+(state.credit.empty()?116:106),"SHAPE SOMETHING THAT OUTLASTS YOU.",1.5F,Muted);
+            centered(w/2,h/2+130,state.credit,1.5F,Muted);
         }
         glUseProgram(uiProgram); glUniform2f(uiSizeLocation,w,h);
         glBindVertexArray(uiVao); glBindBuffer(GL_ARRAY_BUFFER,uiVbo);
@@ -866,6 +953,7 @@ struct Renderer::Impl {
 };
 
 Renderer::Renderer(const Terrain& terrain) : impl_(std::make_unique<Impl>(terrain)) { impl_->initialize(); }
+void Renderer::setCharacter(const CharacterModel& model) { impl_->loadCharacter(model); }
 void Renderer::setTerrain(const Terrain& terrain) { impl_->terrain=terrain; impl_->farBuilt=false; }
 Renderer::~Renderer() = default;
 void Renderer::sync(std::vector<MeshUpdate> updates,std::span<const ChunkPos> resident) {
@@ -881,7 +969,7 @@ void Renderer::sync(std::vector<MeshUpdate> updates,std::span<const ChunkPos> re
         impl_->farHoles|=added;
     }
 }
-void Renderer::draw(const Player& player,int width,int height,const RenderStyle& style,const HudState& hud,const Creatures* creatures) {
+void Renderer::draw(const Player& player,int width,int height,const RenderStyle& style,const HudState& hud,const Creatures* creatures,const CharacterView* character) {
     if(width<=0||height<=0) return;
     auto& r=*impl_;
     r.resize(std::max(1,static_cast<int>(width*style.scale)),std::max(1,static_cast<int>(height*style.scale)));
@@ -895,7 +983,7 @@ void Renderer::draw(const Player& player,int width,int height,const RenderStyle&
     glClearColor(horizon.r,horizon.g,horizon.b,1); glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
     glEnable(GL_DEPTH_TEST); glEnable(GL_CULL_FACE); glDisable(GL_BLEND);
     glDepthFunc(GL_LEQUAL); glCullFace(GL_BACK); glFrontFace(GL_CCW);
-    const auto eye=player.eye();
+    const auto eye=character?character->camera:player.eye();
     const glm::dvec3 worldOrigin{std::floor(eye.x/ChunkSize)*ChunkSize,0,std::floor(eye.z/ChunkSize)*ChunkSize};
     const glm::vec3 localEye=glm::vec3(eye-worldOrigin);
     constexpr float FarPlane=360.0F;
@@ -914,7 +1002,7 @@ void Renderer::draw(const Player& player,int width,int height,const RenderStyle&
     }
     // The key light follows the sun but never drops low enough to leave the ground unlit.
     const glm::vec3 key=glm::normalize(glm::vec3(sun.x*0.8F,std::max(sun.y,0.0F)*0.7F+0.45F,-0.35F));
-    for(const auto& [id,at]:{std::pair{r.modelProgram,r.modelLocations},std::pair{r.terrainProgram,r.terrainLocations}}) {
+    for(const auto& [id,at]:{std::pair{r.modelProgram,r.modelLocations},std::pair{r.characterProgram,r.characterLocations},std::pair{r.terrainProgram,r.terrainLocations}}) {
         glUseProgram(id);
         glUniformMatrix4fv(at.vp,1,GL_FALSE,glm::value_ptr(vp));
         glUniform3fv(at.eye,1,glm::value_ptr(localEye));
@@ -959,7 +1047,15 @@ void Renderer::draw(const Player& player,int width,int height,const RenderStyle&
         ++r.statistics.drawCalls; r.statistics.triangles+=static_cast<std::size_t>(draw.mesh->propCount)/3;
     }
     r.buildModels(creatures,player,worldOrigin);
+    const bool shown=character && character->visible && r.characterCount>0;
+    const glm::vec3 feet(player.feet()-worldOrigin);
+    if(shown && !player.dead()) {
+        ModelBuilder builder{r.models};
+        builder.exposure=character->exposure;
+        builder.tool(glm::translate(glm::mat4(1.0F),feet)*character->pose.tool,hud.working,hud.time);
+    }
     r.drawModels(glm::vec3(0.0F));
+    if(shown) r.drawCharacter(*character,feet);
     // Sky last: terrain depth rejects hidden pixels before the costlier noise runs.
     const auto inverseView=glm::inverse(projection*glm::mat4(glm::mat3(view)));
     glUseProgram(r.skyProgram); glBindVertexArray(r.screenVao);
@@ -968,7 +1064,7 @@ void Renderer::draw(const Player& player,int width,int height,const RenderStyle&
     glUniform3fv(r.skyHorizonLocation,1,glm::value_ptr(horizon)); glUniform3fv(r.skyZenithLocation,1,glm::value_ptr(zenith));
     glDrawArrays(GL_TRIANGLES,0,3);
     if(hud.target && !hud.paused && !player.dead()) r.ring(*hud.target,hud.brush,worldOrigin,vp);
-    if(!player.dead()) { // the held tool draws over everything, so it never clips into walls
+    if(!character && !player.dead()) { // the held tool draws over everything, so it never clips into walls
         glClear(GL_DEPTH_BUFFER_BIT);
         const double stride=player.walked()*2.1,time=static_cast<double>(hud.time);
         const glm::vec3 sway(std::sin(stride)*0.012,-std::abs(std::cos(stride))*0.012+(hud.working?std::sin(time*55.0)*0.004:0.0),0.0);
@@ -986,7 +1082,13 @@ void Renderer::draw(const Player& player,int width,int height,const RenderStyle&
     glDrawArrays(GL_TRIANGLES,0,3);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
-    r.hud(player,width,height,hud);
+    // From behind, the player's own line of sight meets the ground away from the screen center.
+    glm::vec2 cross(static_cast<float>(width)*0.5F,static_cast<float>(height)*0.5F);
+    if(character) {
+        const glm::vec4 clip=vp*glm::vec4(glm::vec3(character->aim-worldOrigin),1.0F);
+        if(clip.w>0.1F) cross=glm::round(glm::vec2(clip.x/clip.w+1.0F,1.0F-clip.y/clip.w)*cross);
+    }
+    r.hud(player,width,height,hud,cross);
     glBindVertexArray(0);
 }
 RenderStats Renderer::stats() const { return impl_->statistics; }

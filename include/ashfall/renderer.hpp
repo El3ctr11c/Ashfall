@@ -1,4 +1,5 @@
 #pragma once
+#include "ashfall/character.hpp"
 #include "ashfall/creatures.hpp"
 #include <memory>
 #include <span>
@@ -10,7 +11,7 @@ struct RenderStats {
 struct HudState {
     double fps{}, frameMs{};
     WorldStats world;
-    std::string message;
+    std::string message, credit; // credit appears on the pause screen
     std::optional<RayHit> target;
     std::string_view enemy; // creature under the crosshair, empty when none
     float enemyHealth = 0.0F; // fraction
@@ -25,16 +26,24 @@ struct RenderStyle {
     int colorLevels = 20; // levels per channel, zero for full colour
     bool dither = true;
 };
+// Third-person view of the player; leave it out to see through their eyes.
+struct CharacterView {
+    glm::dvec3 camera{}, aim{}; // aim is where the crosshair belongs in the world
+    Pose pose;
+    float exposure = 1.0F; // daylight reaching the player
+    bool visible = true;
+};
 class Renderer {
 public:
     explicit Renderer(const Terrain& terrain); // current OpenGL 3.1+ context, GLEW initialized
     ~Renderer();
     void setTerrain(const Terrain& terrain); // shapes the distant landscape
+    void setCharacter(const CharacterModel& model); // replaces the previous one
     Renderer(const Renderer&) = delete;
     Renderer& operator=(const Renderer&) = delete;
     void sync(std::vector<MeshUpdate> updates, std::span<const ChunkPos> resident);
     void draw(const Player& player, int width, int height, const RenderStyle& style, const HudState& hud,
-              const Creatures* creatures = nullptr);
+              const Creatures* creatures = nullptr, const CharacterView* character = nullptr);
     [[nodiscard]] RenderStats stats() const;
 private:
     struct Impl;

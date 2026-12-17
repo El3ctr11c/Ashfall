@@ -16,7 +16,7 @@ cmake --build build -j
 ./build/ashfall
 ```
 
-Run it from the project root so it finds `config/t420.cfg`. The game needs OpenGL 3.1 or newer and is tuned for a ThinkPad T420 (Intel HD 3000).
+It finds `config/t420.cfg` and the character models from any folder, but `saves/` is created in the folder you start it from. The game needs OpenGL 3.1 or newer and is tuned for a ThinkPad T420 (Intel HD 3000).
 
 ## Controls
 
@@ -30,6 +30,7 @@ Run it from the project root so it finds `config/t420.cfg`. The game needs OpenG
 | [ and ] | Brush size |
 | F | Fire one iron as a long-range shot |
 | R / G | Build a beacon (3 iron, 2 crystal) / a charge (2 iron, 1 crystal) |
+| V / C | Cycle far, close, and first-person view / change character |
 | F1 / F3 | Toggle guide / performance details |
 | F5 / F9 | Save / reload the last save |
 | Esc, then Q | Pause, then save and quit |
@@ -46,6 +47,18 @@ Run it from the project root so it finds `config/t420.cfg`. The game needs OpenG
 - **Night:** creatures appear on the surface after dark and burn at dawn. Deep caves are never safe.
 - **Kills:** each gives one iron. Finishing a creature with a strike also heals you.
 
+## Characters
+
+The player is a rigged model seen from behind. Models are not in this repository, because their license forbids redistributing them. Put each one in `models/NAME/` with its `.blend` file, then export them (needs Blender):
+
+```sh
+./tools/export_characters.sh
+```
+
+This writes `assets/characters/NAME.char`. Choose one with `character = NAME` in the config, or press C while playing. Without any models, the game runs in first person.
+
+The mouse orbits the camera, so you can look at your character from any side. The character faces where it walks, and turns to face the view when you dig, fight, or use a tool.
+
 ## Configuration
 
 Settings are in `config/t420.cfg`. Useful ones: `creatures = false` for peaceful digging, `render_scale`, `color_levels`, and `dither` for the retro look, and `view_radius` for distance. `./build/ashfall --help` lists the command-line options.
@@ -59,6 +72,11 @@ ctest --test-dir build --output-on-failure
 ```
 
 Add `-DASHFALL_GL_SMOKE_TEST=ON` when configuring to include an off-screen rendering test (needs EGL), or `-DASHFALL_SANITIZERS=ON` for memory and undefined-behavior checks.
+
+## Credits
+
+- neto model created by @evanciao
+- rnmiku model created by @evanciao
 
 ## Documentation
 
