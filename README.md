@@ -1,6 +1,6 @@
 # Ashfall
 
-A persistent voxel survival game in C++20 and OpenGL, with visuals inspired by ULTRAKILL. Mine, build a shelter, and survive the night.
+A persistent survival game in C++20 and OpenGL where all of the ground can be dug, raised, and blown apart. The rendering is inspired by ULTRAKILL and the terrain by Astroneer.
 
 ## Build
 
@@ -23,29 +23,34 @@ Run it from the project root so it finds `config/t420.cfg`. The game needs OpenG
 | Input | Action |
 | --- | --- |
 | WASD, mouse, Space, Shift | Move, look, jump, sprint |
-| Left mouse (hold) | Mine, or strike a creature in reach |
-| Left mouse (click) | Parry a fireball that is close and in front of you |
-| Right mouse | Place the selected block |
-| F | Fire one iron ore as a long-range shot |
-| 1–9, wheel | Select a block |
-| R / G | Craft 1 log into 4 planks / 2 sand + 1 ore into glass |
+| Left mouse (hold) | Dig, or strike a creature in reach |
+| Left mouse (click) | Parry a close fireball, or pack up a beacon |
+| Right mouse | Use the selected tool |
+| 1–4, wheel | Raise ground, flatten, place beacon, throw charge |
+| [ and ] | Brush size |
+| F | Fire one iron as a long-range shot |
+| R / G | Build a beacon (3 iron, 2 crystal) / a charge (2 iron, 1 crystal) |
 | F1 / F3 | Toggle guide / performance details |
 | F5 / F9 | Save / reload the last save |
 | Esc, then Q | Pause, then save and quit |
 
 ## Survival
 
-- **Health:** it returns slowly after six seconds without damage. Falls over about 3.5 blocks hurt. After death you respawn at the world origin with your items.
+- **Soil:** digging fills your soil supply, up to 500; raising ground spends it. Flatten keeps the height where you started, which makes floors and ramps.
+- **Ore:** iron shows as orange seams in rock, and crystal grows in caves and occasionally on the surface.
+- **Beacons:** they light their surroundings, and you respawn at the newest one.
+- **Charges:** they blast a wide crater. Stand back.
+- **Health:** it returns slowly after six seconds without damage. Falls over about 3.5 units hurt. You keep your items when you die.
 - **Husk:** walks at you and swings. It raises its arms first, so step back or hit it to interrupt.
-- **Ember:** hovers and throws fireballs. Parry one to send it where you are looking.
+- **Ember:** hovers and throws fireballs, which also carve the ground. Parry one to send it where you are looking.
 - **Night:** creatures appear on the surface after dark and burn at dawn. Deep caves are never safe.
-- **Kills:** each gives one iron ore. Finishing a creature with a strike also heals you.
+- **Kills:** each gives one iron. Finishing a creature with a strike also heals you.
 
 ## Configuration
 
-Settings are in `config/t420.cfg`. Useful ones: `creatures = false` for peaceful building, `render_scale`, `color_levels`, and `dither` for the retro look, and `view_radius` for distance. `./build/ashfall --help` lists the command-line options.
+Settings are in `config/t420.cfg`. Useful ones: `creatures = false` for peaceful digging, `render_scale`, `color_levels`, and `dither` for the retro look, and `view_radius` for distance. `./build/ashfall --help` lists the command-line options.
 
-Worlds are saved to `saves/`. Saves from before health was added are upgraded when opened, and the original is kept beside them as `.v1-backup`.
+Worlds are saved to `saves/frontier.sqlite3`. Worlds from the earlier block-based version cannot be opened; the game refuses them without changing the file.
 
 ## Tests
 

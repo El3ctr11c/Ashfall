@@ -49,26 +49,6 @@ GLuint program(const char* vs, const char* fs) {
     return id;
 }
 
-constexpr const char* WorldVertex = R"GLSL(#version 140
-in vec4 aPosition;
-in vec4 aDetail;
-uniform mat4 uViewProjection;
-uniform vec3 uOffset;
-uniform vec3 uEye;
-out vec3 vTexture;
-out float vShade;
-out vec3 vRelative;
-void main() {
-    vec3 p = aPosition.xyz;
-    float axis = floor(aDetail.x * 0.5);
-    vec2 uv = axis < 0.5 ? p.zy : (axis < 1.5 ? p.xz : p.xy);
-    vTexture = vec3(uv, aPosition.w);
-    vShade = aDetail.y / 255.0;
-    vec3 relative = p + uOffset;
-    vRelative = relative - uEye;
-    gl_Position = uViewProjection * vec4(relative, 1.0);
-}
-)GLSL";
 // Shared by the sky and terrain fog, so distant terrain dissolves into the sky behind it.
 #define ASHFALL_SKY_GRADIENT R"GLSL(
 uniform vec3 uHorizon;
@@ -78,23 +58,87 @@ vec3 skyGradient(vec3 direction) {
     return mix(uHorizon, uZenith, 1.0 - pow(1.0 - up, 3.5));
 }
 )GLSL"
-constexpr const char* WorldFragment = "#version 140\n" ASHFALL_SKY_GRADIENT R"GLSL(
-uniform sampler2DArray uTiles;
+// Lamps are evaluated per vertex: vertices are about a unit apart, far smaller than a lamp.
+#define ASHFALL_VERTEX_COMMON R"GLSL(
+uniform mat4 uViewProjection;
+uniform vec3 uEye;
+uniform vec2 uSnap;
+uniform vec4 uLamps[4]; // position and radius; zero radius is unused
+vec3 lampLight(vec3 p) {
+    float near = max(0.0, 1.0 - length(p - uEye) / 11.0);
+    vec3 light = vec3(0.78, 0.70, 0.62) * near * near; // the player's own work light
+    for (int i = 0; i < 4; ++i) {
+        float reach = max(0.0, 1.0 - length(p - uLamps[i].xyz) / max(uLamps[i].w, 0.001));
+        light += vec3(0.45, 1.05, 1.10) * reach * reach;
+    }
+    return light;
+}
+// Snapping to a coarse screen grid gives the unstable PS1 look. Shared vertices snap
+// alike, so closed surfaces stay closed.
+vec4 project(vec3 p) {
+    vec4 clip = uViewProjection * vec4(p, 1.0);
+    if (clip.w > 0.2) clip.xy = floor(clip.xy / clip.w * uSnap + 0.5) / uSnap * clip.w;
+    return clip;
+}
+)GLSL"
+#define ASHFALL_FRAGMENT_COMMON ASHFALL_SKY_GRADIENT R"GLSL(
 uniform float uDaylight;
 uniform vec2 uFogRange;
-in vec3 vTexture;
-in float vShade;
+uniform vec3 uKey; // direction toward the main light
+vec3 shadeSurface(vec3 albedo, vec3 normal, float exposure, vec3 lamp) {
+    // A hard split between a warm key light and cold shadow, not an even grey falloff.
+    float key = smoothstep(-0.10, 1.08, dot(normal, uKey));
+    vec3 sky = mix(vec3(0.36, 0.28, 0.36), vec3(1.16, 1.02, 0.90), key) * uDaylight * max(exposure, 0.05);
+    return albedo * (sky + lamp * (1.0 - min(1.0, 1.25 * exposure * uDaylight)));
+}
+vec3 applyFog(vec3 color, vec3 relative, float exposure) {
+    float distance = length(relative);
+    float fog = smoothstep(uFogRange.x, uFogRange.y, distance);
+    return mix(color, skyGradient(relative / max(distance, 0.001)) * max(exposure, 0.15), fog);
+}
+)GLSL"
+constexpr const char* WorldVertex = "#version 140\n" ASHFALL_VERTEX_COMMON R"GLSL(
+in vec3 aPosition;
+in vec4 aDetail; // material, exposure
+uniform vec3 uOffset;
+flat out float vLayer;
+out float vExposure;
+out vec3 vPosition;
+out vec3 vRelative;
+out vec3 vLamp;
+void main() {
+    vec3 p = aPosition / 256.0 - vec3(1.0, 0.0, 1.0) + uOffset;
+    vLayer = aDetail.x;
+    vExposure = aDetail.y / 255.0;
+    vPosition = p;
+    vRelative = p - uEye;
+    vLamp = lampLight(p);
+    gl_Position = project(p);
+}
+)GLSL";
+constexpr const char* WorldFragment = "#version 140\n" ASHFALL_FRAGMENT_COMMON R"GLSL(
+uniform sampler2DArray uTiles;
+flat in float vLayer;
+in float vExposure;
+in vec3 vPosition;
 in vec3 vRelative;
+in vec3 vLamp;
 out vec4 color;
 void main() {
-    vec3 albedo = texture(uTiles, vTexture).rgb;
-    // Face shades span roughly 0.52-1.0. Stretch them into a hard split between
-    // a warm key light and cold shadow instead of an even grey falloff.
-    float key = smoothstep(0.50, 1.0, vShade);
-    vec3 light = mix(vec3(0.36, 0.33, 0.46), vec3(1.16, 1.02, 0.90), key);
-    float distance = length(vRelative);
-    float fog = smoothstep(uFogRange.x, uFogRange.y, distance);
-    color = vec4(mix(albedo * light * uDaylight, skyGradient(vRelative / max(distance, 0.001)), fog), 1.0);
+    // Facets come from screen derivatives, so vertices can be shared between triangles.
+    vec3 normal = normalize(cross(dFdx(vRelative), dFdy(vRelative)));
+    vec3 side = abs(normal);
+    vec2 uv = side.y > 0.6 ? vPosition.xz : (side.x > side.z ? vPosition.zy : vPosition.xy);
+    vec3 albedo = texture(uTiles, vec3(uv * 0.5, vLayer)).rgb;
+    float glow = 0.0;
+    if (vLayer > 3.5 && vLayer < 4.5) { // rock shows sediment bands
+        float band = fract(sin(floor(vPosition.y * 0.45 + 0.15 * sin(vPosition.x * 0.3)) * 12.9898) * 43758.5);
+        albedo *= mix(vec3(0.72, 0.70, 0.84), vec3(1.30, 1.10, 1.02), band);
+    } else if (vLayer > 5.5 && vLayer < 6.5) {
+        glow = 0.55;
+    }
+    vec3 lit = shadeSurface(albedo, normal, vExposure, vLamp) + albedo * glow;
+    color = vec4(applyFog(lit, vRelative, vExposure), 1.0);
 }
 )GLSL";
 // One oversized triangle generated from gl_VertexID; needs no vertex buffer.
@@ -165,39 +209,34 @@ void main() {
     color = vec4(c, 1.0);
 }
 )GLSL";
-// Creatures and debris: flat-shaded color, with vertices snapped to a coarse screen
-// grid for the unstable PS1 look. Safe here because these meshes are closed.
-constexpr const char* ModelVertexShader = R"GLSL(#version 140
+// Creatures, scenery, and debris: one flat color per face.
+constexpr const char* ModelVertexShader = "#version 140\n" ASHFALL_VERTEX_COMMON R"GLSL(
 in vec3 aPosition;
-in vec4 aDetail; // color, then shade; negative shade marks a glowing surface
-uniform mat4 uViewProjection;
-uniform vec3 uEye;
-uniform vec2 uSnap;
-out vec3 vColor;
+in vec4 aDetail; // color, then daylight exposure; negative marks a glowing surface
+uniform vec3 uOffset;
+flat out vec3 vColor;
+flat out float vExposure;
 out vec3 vRelative;
-flat out float vShade;
+out vec3 vLamp;
 void main() {
+    vec3 p = aPosition + uOffset;
     vColor = aDetail.rgb;
-    vShade = aDetail.a;
-    vRelative = aPosition - uEye;
-    vec4 clip = uViewProjection * vec4(aPosition, 1.0);
-    if (clip.w > 0.2) clip.xy = floor(clip.xy / clip.w * uSnap + 0.5) / uSnap * clip.w;
-    gl_Position = clip;
+    vExposure = aDetail.a;
+    vRelative = p - uEye;
+    vLamp = lampLight(p);
+    gl_Position = project(p);
 }
 )GLSL";
-constexpr const char* ModelFragment = "#version 140\n" ASHFALL_SKY_GRADIENT R"GLSL(
-uniform float uDaylight;
-uniform vec2 uFogRange;
-in vec3 vColor;
+constexpr const char* ModelFragment = "#version 140\n" ASHFALL_FRAGMENT_COMMON R"GLSL(
+flat in vec3 vColor;
+flat in float vExposure;
 in vec3 vRelative;
-flat in float vShade;
+in vec3 vLamp;
 out vec4 color;
 void main() {
-    vec3 light = mix(vec3(0.36, 0.33, 0.46), vec3(1.16, 1.02, 0.90), clamp(vShade, 0.0, 1.0)) * uDaylight;
-    float distance = length(vRelative);
-    float fog = smoothstep(uFogRange.x, uFogRange.y, distance);
-    vec3 lit = vShade < 0.0 ? vColor : vColor * light;
-    color = vec4(mix(lit, skyGradient(vRelative / max(distance, 0.001)), fog), 1.0);
+    vec3 normal = normalize(cross(dFdx(vRelative), dFdy(vRelative)));
+    vec3 lit = vExposure < 0.0 ? vColor : shadeSurface(vColor, normal, vExposure, vLamp);
+    color = vec4(applyFog(lit, vRelative, abs(vExposure)), 1.0);
 }
 )GLSL";
 constexpr const char* UiVertex = R"GLSL(#version 140
@@ -225,32 +264,50 @@ out vec4 color;
 void main() { color = vec4(1.0, 0.16, 0.10, 1.0); }
 )GLSL";
 
+struct ModelVertex { glm::vec3 position; glm::vec3 color; float exposure; };
+struct FarVertex { glm::vec3 position; std::array<std::uint8_t, 4> detail; }; // same units as Vertex
+void terrainLayout() {
+    glEnableVertexAttribArray(0); glEnableVertexAttribArray(1);
+    glVertexAttribPointer(0, 3, GL_UNSIGNED_SHORT, GL_FALSE, sizeof(Vertex), nullptr);
+    glVertexAttribPointer(1, 2, GL_UNSIGNED_BYTE, GL_FALSE, sizeof(Vertex), reinterpret_cast<void*>(6));
+}
+void modelLayout() {
+    glEnableVertexAttribArray(0); glEnableVertexAttribArray(1);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(ModelVertex), nullptr);
+    glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(ModelVertex), reinterpret_cast<void*>(3 * sizeof(float)));
+}
+template <typename T> void fill(GLenum target, const std::vector<T>& data, GLenum usage) {
+    glBufferData(target, static_cast<GLsizeiptr>(data.size() * sizeof(T)), data.data(), usage);
+}
 struct GpuMesh {
-    GLuint vao{}, vbo{}, ebo{};
-    GLsizei count{};
+    GLuint vao{}, vbo{}, ebo{}, propVao{}, propVbo{};
+    GLsizei count{}, propCount{};
     std::size_t bytes{};
     GpuMesh() = default;
     GpuMesh(const GpuMesh&) = delete;
     GpuMesh& operator=(const GpuMesh&) = delete;
     ~GpuMesh() {
         glDeleteBuffers(1, &vbo); glDeleteBuffers(1, &ebo); glDeleteVertexArrays(1, &vao);
+        glDeleteBuffers(1, &propVbo); glDeleteVertexArrays(1, &propVao);
     }
-    void upload(const Mesh& mesh) {
+    void upload(const Mesh& mesh, const std::vector<ModelVertex>& props) {
         if (mesh.indices.size() > static_cast<std::size_t>(std::numeric_limits<GLsizei>::max()))
             throw std::runtime_error("Chunk mesh exceeds draw limit");
         if (!vao) {
             glGenVertexArrays(1, &vao); glGenBuffers(1, &vbo); glGenBuffers(1, &ebo);
+            glGenVertexArrays(1, &propVao); glGenBuffers(1, &propVbo);
         }
         count = static_cast<GLsizei>(mesh.indices.size());
-        bytes = mesh.vertices.size() * sizeof(Vertex) + mesh.indices.size() * sizeof(std::uint32_t);
+        propCount = static_cast<GLsizei>(props.size());
+        bytes = mesh.vertices.size() * sizeof(Vertex) + mesh.indices.size() * sizeof(std::uint32_t) + props.size() * sizeof(ModelVertex);
         glBindVertexArray(vao);
-        glBindBuffer(GL_ARRAY_BUFFER, vbo);
-        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(mesh.vertices.size() * sizeof(Vertex)), mesh.vertices.data(), GL_STATIC_DRAW);
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(mesh.indices.size() * sizeof(std::uint32_t)), mesh.indices.data(), GL_STATIC_DRAW);
-        glEnableVertexAttribArray(0); glEnableVertexAttribArray(1);
-        glVertexAttribPointer(0, 4, GL_UNSIGNED_BYTE, GL_FALSE, sizeof(Vertex), nullptr);
-        glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_FALSE, sizeof(Vertex), reinterpret_cast<void*>(4));
+        glBindBuffer(GL_ARRAY_BUFFER, vbo); fill(GL_ARRAY_BUFFER, mesh.vertices, GL_DYNAMIC_DRAW);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo); fill(GL_ELEMENT_ARRAY_BUFFER, mesh.indices, GL_DYNAMIC_DRAW);
+        terrainLayout();
+        glBindVertexArray(propVao);
+        glBindBuffer(GL_ARRAY_BUFFER, propVbo); fill(GL_ARRAY_BUFFER, props, GL_STATIC_DRAW);
+        modelLayout();
+        glBindVertexArray(0);
     }
 };
 
@@ -287,61 +344,48 @@ Glyph glyph(char c) {
     default: return {};
     }
 }
-// Grimy 16x16 tiles: blotches at a coarse scale plus grain, crushed to a few
-// tones per material so they stay readable after colour reduction.
+// Grimy 16x16 tiles: blotches at a coarse scale plus grain, crushed to a few tones so
+// they stay readable after color reduction without hiding the facets.
 std::vector<std::uint8_t> tilePixels() {
     constexpr int Size = 16, Cell = 4;
-    std::vector<std::uint8_t> pixels(Size * Size * BlockCount * 3);
+    std::vector<std::uint8_t> pixels(Size * Size * MaterialCount * 3);
     const auto random = [](int x, int y, std::size_t material) {
         auto h = static_cast<std::uint32_t>(x) * 0x9e3779b9U ^ static_cast<std::uint32_t>(y) * 0x85ebca6bU ^
                  static_cast<std::uint32_t>(material) * 0xc2b2ae35U;
         h ^= h >> 15U; h *= 0x2c1b3c6dU; h ^= h >> 12U; h *= 0x297a2d39U; h ^= h >> 15U;
         return static_cast<float>(h & 0xffffU) / 65535.0F;
     };
-    for (std::size_t material = 0; material < BlockCount; ++material) {
-        const auto block = static_cast<Block>(material);
+    for (std::size_t material = 0; material < MaterialCount; ++material) {
         // Lattice coordinates wrap, keeping repeated tiles seamless.
         const auto blotch = [&](int x, int y) {
             constexpr int Cells = Size / Cell;
             const int cx = x / Cell, cy = y / Cell;
             const float tx = static_cast<float>(x % Cell) / Cell, ty = static_cast<float>(y % Cell) / Cell;
             const auto at = [&](int i, int j) { return random(i % Cells + 100, j % Cells + 100, material); };
-            return glm::mix(glm::mix(at(cx, cy), at(cx + 1, cy), tx),
-                            glm::mix(at(cx, cy + 1), at(cx + 1, cy + 1), tx), ty);
+            return glm::mix(glm::mix(at(cx, cy), at(cx + 1, cy), tx), glm::mix(at(cx, cy + 1), at(cx + 1, cy + 1), tx), ty);
         };
         for (int y = 0; y < Size; ++y) for (int x = 0; x < Size; ++x) {
             const float grain = random(x, y, material);
-            float light = std::floor((blotch(x, y) * 0.65F + grain * 0.35F) * 5.0F) / 4.0F;
-            light = 0.66F + light * 0.48F;
-            switch (block) {
-            case Block::Stone: // offset slabs with chipped seams
-                if (y % 8 == 0 || (x + (y / 8) * 7) % 16 == 0) light *= grain > 0.2F ? 0.50F : 0.8F;
-                else if (y % 8 == 1) light *= 1.14F;
-                break;
-            case Block::Planks:
-                if (y % 8 == 0 || (x + (y / 8) * 8) % 16 == 0) light *= 0.42F;
-                else if (y % 8 == 4 && (x + (y / 8) * 8) % 16 == 2) light *= 0.35F; // nail
-                break;
-            case Block::Log: if (x % 4 == 0) light *= 0.48F; break;
-            case Block::Leaves: if (grain < 0.28F) light *= 0.38F; break;
-            case Block::Ore: light *= blotch(x, y) > 0.52F ? 1.45F : 0.42F; break;
-            case Block::Glass:
-                light = (x == 0 || y == 0) ? 0.35F : (x == y || x == y + 1 ? 1.30F : 0.80F);
-                break;
+            float light = 0.80F + std::floor((blotch(x, y) * 0.6F + grain * 0.4F) * 5.0F) * 0.085F;
+            switch (static_cast<Material>(material)) {
+            case Material::Moss: if (grain < 0.16F) light *= 0.62F; break;
+            case Material::Soil: if (grain > 0.90F) light *= 1.35F; break; // pebbles
+            case Material::Iron: light *= blotch(x, y) > 0.5F ? 1.15F : 0.50F; break;
+            case Material::Crystal: light *= (x + y) % 7 == 0 ? 1.25F : 0.85F; break;
             default: break;
             }
             for (std::size_t c = 0; c < 3; ++c) {
                 const auto index = ((material * Size + static_cast<std::size_t>(y)) * Size + static_cast<std::size_t>(x)) * 3 + c;
-                pixels[index] = static_cast<std::uint8_t>(std::clamp(Blocks[material].color[c] * light, 0.0F, 255.0F));
+                pixels[index] = static_cast<std::uint8_t>(std::clamp(Materials[material].color[c] * light, 0.0F, 255.0F));
             }
         }
     }
     return pixels;
 }
-struct ModelVertex { glm::vec3 position; glm::vec3 color; float shade; };
 // Placeholder creatures are assembled from tapered boxes until authored models exist.
 struct ModelBuilder {
     std::vector<ModelVertex>& out;
+    float exposure = 1.0F;
     // `taper` scales the top face: 1 is a box, 0 is a spike.
     void box(const glm::mat4& transform, glm::vec3 lo, glm::vec3 hi, float taper, glm::vec3 color, bool glow = false) {
         const glm::vec3 middle = (lo + hi) * 0.5F;
@@ -358,19 +402,74 @@ struct ModelBuilder {
         for (const auto& face : Faces) {
             const glm::vec3 a = corners[face[0]], b = corners[face[1]], c = corners[face[2]], d = corners[face[3]];
             // Diagonals stay valid even when tapering collapses an edge.
-            glm::vec3 normal = glm::cross(c - a, d - b);
-            const float length = glm::length(normal);
-            if (length < 1.0e-9F) continue;
-            normal /= length;
+            const glm::vec3 normal = glm::cross(c - a, d - b);
+            if (glm::dot(normal, normal) < 1.0e-12F) continue;
             const bool outward = glm::dot(normal, (a + b + c + d) * 0.25F - center) >= 0.0F;
-            if (!outward) normal = -normal;
-            const float shade = glow ? -1.0F : std::clamp(0.45F + 0.60F * glm::dot(normal, glm::vec3(0.37F, 0.89F, 0.26F)), 0.0F, 1.0F);
             const std::array<glm::vec3, 6> order = outward ? std::array<glm::vec3, 6>{a, b, c, a, c, d}
                                                            : std::array<glm::vec3, 6>{a, c, b, a, d, c};
-            for (const auto& p : order) out.push_back({p, color, shade});
+            for (const auto& p : order) out.push_back({p, color, glow ? -1.0F : exposure});
         }
     }
+    void prop(const Prop& p) {
+        const glm::mat4 root = glm::scale(glm::rotate(glm::translate(glm::mat4(1.0F), p.position), p.yaw, glm::vec3(0, 1, 0)), glm::vec3(p.scale));
+        const auto tilted = [&root](glm::vec3 at, float turn, float lean) {
+            return glm::rotate(glm::rotate(glm::translate(root, at), turn, glm::vec3(0, 1, 0)), lean, glm::vec3(0, 0, 1));
+        };
+        switch (p.kind) {
+        case PropKind::Tree: { // a bare trunk under stacked, skewed crowns
+            const glm::vec3 bark{0.26F, 0.17F, 0.19F}, crown{0.66F, 0.12F, 0.12F};
+            box(root, {-0.30F, -0.5F, -0.30F}, {0.30F, 3.6F, 0.30F}, 0.45F, bark);
+            for (int i = 0; i < 3; ++i) {
+                const float level = static_cast<float>(i), wide = 1.75F - level * 0.42F;
+                const auto tier = tilted({0.0F, 2.1F + level * 1.15F, 0.0F}, level * 0.9F, 0.10F - level * 0.06F);
+                box(tier, {-wide, 0.0F, -wide}, {wide, 1.55F, wide}, 0.18F, crown * (0.78F + level * 0.20F));
+            }
+            break;
+        }
+        case PropKind::Spire: { // dead, branching, and pale
+            const glm::vec3 bone{0.64F, 0.58F, 0.56F};
+            box(root, {-0.34F, -0.5F, -0.34F}, {0.34F, 5.2F, 0.34F}, 0.08F, bone);
+            for (int i = 0; i < 3; ++i) {
+                const float level = static_cast<float>(i);
+                box(tilted({0.0F, 1.3F + level * 0.9F, 0.0F}, level * 2.2F, -0.95F), {-0.13F, 0.0F, -0.13F}, {0.13F, 1.9F - level * 0.4F, 0.13F}, 0.1F, bone * 0.86F);
+            }
+            break;
+        }
+        case PropKind::Rock:
+            box(tilted({0, 0, 0}, 0.0F, 0.12F), {-0.62F, -0.5F, -0.48F}, {0.62F, 0.50F, 0.48F}, 0.55F, {0.42F, 0.37F, 0.46F});
+            box(tilted({0.5F, 0, 0.35F}, 0.8F, -0.1F), {-0.30F, -0.4F, -0.30F}, {0.30F, 0.26F, 0.30F}, 0.5F, {0.36F, 0.32F, 0.41F});
+            break;
+        case PropKind::Crystal:
+            for (int i = 0; i < 5; ++i) {
+                const float turn = static_cast<float>(i) * 1.2566F, tall = i == 0 ? 1.5F : 0.65F + static_cast<float>(i % 3) * 0.22F;
+                box(tilted({0, -0.1F, 0}, turn, i == 0 ? 0.08F : 0.65F), {-0.15F, 0.0F, -0.15F}, {0.15F, tall, 0.15F}, 0.12F,
+                    i % 2 == 0 ? glm::vec3(0.36F, 0.90F, 0.96F) : glm::vec3(0.22F, 0.66F, 0.80F), true);
+            }
+            break;
+        }
+    }
+    void beacon(glm::vec3 base, bool active) {
+        const auto root = glm::translate(glm::mat4(1.0F), base);
+        box(root, {-0.30F, -0.3F, -0.30F}, {0.30F, 0.14F, 0.30F}, 0.7F, {0.24F, 0.22F, 0.27F});
+        box(root, {-0.07F, 0.1F, -0.07F}, {0.07F, 1.25F, 0.07F}, 0.8F, {0.70F, 0.66F, 0.62F});
+        box(root, {-0.17F, 1.2F, -0.17F}, {0.17F, 1.60F, 0.17F}, 0.6F, active ? glm::vec3(0.55F, 1.0F, 1.0F) : glm::vec3(0.25F, 0.62F, 0.70F), true);
+    }
+    // The terrain tool in the player's hand; space is right, up, and toward the viewer.
+    void tool(const glm::mat4& hand, bool working, double time) {
+        const glm::vec3 shell{0.74F, 0.70F, 0.67F}, dark{0.20F, 0.18F, 0.22F}, red{0.78F, 0.12F, 0.09F};
+        const auto along = glm::rotate(hand, -1.5708F, glm::vec3(1, 0, 0)); // model +Y points away
+        box(along, {-0.055F, -0.10F, -0.06F}, {0.055F, 0.26F, 0.06F}, 0.85F, shell);
+        box(along, {-0.065F, 0.02F, -0.07F}, {0.065F, 0.09F, 0.07F}, 1.0F, red);
+        box(along, {-0.032F, 0.22F, -0.032F}, {0.032F, 0.42F, 0.032F}, 0.9F, dark);
+        box(hand, {-0.03F, -0.20F, 0.00F}, {0.03F, -0.04F, 0.07F}, 1.0F, dark);
+        for (int i = 0; i < 3; ++i) {
+            const float turn = static_cast<float>(i) * 2.0944F + static_cast<float>(working ? std::fmod(time * 14.0, 6.2832) : 0.0);
+            box(glm::rotate(along, turn, glm::vec3(0, 1, 0)), {0.030F, 0.36F, -0.014F}, {0.062F, 0.50F, 0.014F}, 0.6F, shell);
+        }
+        box(along, {-0.022F, 0.40F, -0.022F}, {0.022F, 0.46F, 0.022F}, 1.0F, working ? glm::vec3(1.0F, 0.85F, 0.55F) : glm::vec3(0.75F, 0.20F, 0.10F), true);
+    }
     void creature(const Creature& c, glm::vec3 base) {
+        exposure = c.exposure;
         const bool flash = c.hurt > 0.0;
         const auto tint = [flash](glm::vec3 color) { return flash ? glm::vec3(1.0F, 0.92F, 0.88F) : color; };
         // Model space faces +X, matching the creature's yaw.
@@ -437,21 +536,31 @@ struct Renderer::Impl {
     GLuint framebuffer{}, colorTexture{}, depthBuffer{};
     GLuint uiVao{}, uiVbo{}, lineVao{}, lineVbo{}, screenVao{}, modelVao{}, modelVbo{};
     int sceneWidth{}, sceneHeight{};
-    GLint vpLocation{}, offsetLocation{}, eyeLocation{}, horizonLocation{}, zenithLocation{}, dayLocation{}, rangeLocation{};
+    // Uniforms shared by the terrain and model programs.
+    struct SceneLocations { GLint vp{}, eye{}, snap{}, lamps{}, horizon{}, zenith{}, day{}, range{}, key{}, offset{}; };
+    SceneLocations terrainLocations, modelLocations;
     GLint skyInverseLocation{}, skySunLocation{}, skyHorizonLocation{}, skyZenithLocation{};
-    GLint modelVpLocation{}, modelEyeLocation{}, modelSnapLocation{}, modelDayLocation{}, modelRangeLocation{};
-    GLint modelHorizonLocation{}, modelZenithLocation{};
     GLint postLevelsLocation{}, postDitherLocation{};
     GLint uiSizeLocation{}, lineVpLocation{};
     std::unordered_map<ChunkPos, GpuMesh, ChunkHash> meshes;
     std::vector<UiVertexData> ui;
     std::vector<ModelVertex> models;
     RenderStats statistics;
+    // Low-detail landscape beyond the streamed columns, drawn as 16-unit patches.
+    static constexpr int FarReach = 20, FarStep = 8, FarSide = FarReach * 2 * ChunkSize / FarStep + 3;
+    Terrain terrain;
+    GLuint farVao{}, farVbo{}, farEbo{};
+    GLsizei farCount = 0;
+    ChunkPos farCenter{};
+    bool farBuilt = false, farHoles = true; // holes: which columns are resident has changed
+
+    explicit Impl(const Terrain& source) : terrain(source) {}
 
     ~Impl() {
         glDeleteProgram(terrainProgram); glDeleteProgram(uiProgram); glDeleteProgram(lineProgram);
         glDeleteProgram(modelProgram); glDeleteBuffers(1,&modelVbo); glDeleteVertexArrays(1,&modelVao);
         glDeleteProgram(skyProgram); glDeleteProgram(postProgram); glDeleteVertexArrays(1,&screenVao);
+        glDeleteBuffers(1,&farVbo); glDeleteBuffers(1,&farEbo); glDeleteVertexArrays(1,&farVao);
         glDeleteTextures(1,&tiles); glDeleteTextures(1,&colorTexture);
         glDeleteRenderbuffers(1,&depthBuffer); glDeleteFramebuffers(1,&framebuffer);
         glDeleteBuffers(1,&uiVbo); glDeleteBuffers(1,&lineVbo);
@@ -460,22 +569,17 @@ struct Renderer::Impl {
     void initialize() {
         terrainProgram = program(WorldVertex, WorldFragment);
         modelProgram = program(ModelVertexShader, ModelFragment);
-        modelVpLocation = glGetUniformLocation(modelProgram,"uViewProjection");
-        modelEyeLocation = glGetUniformLocation(modelProgram,"uEye");
-        modelSnapLocation = glGetUniformLocation(modelProgram,"uSnap");
-        modelDayLocation = glGetUniformLocation(modelProgram,"uDaylight");
-        modelRangeLocation = glGetUniformLocation(modelProgram,"uFogRange");
-        modelHorizonLocation = glGetUniformLocation(modelProgram,"uHorizon");
-        modelZenithLocation = glGetUniformLocation(modelProgram,"uZenith");
         skyProgram = program(ScreenVertex, SkyFragment);
         postProgram = program(ScreenVertex, PostFragment);
         uiProgram = program(UiVertex, UiFragment);
         lineProgram = program(LineVertex, LineFragment);
-        vpLocation = glGetUniformLocation(terrainProgram,"uViewProjection");
-        offsetLocation = glGetUniformLocation(terrainProgram,"uOffset");
-        eyeLocation = glGetUniformLocation(terrainProgram,"uEye");
-        horizonLocation = glGetUniformLocation(terrainProgram,"uHorizon");
-        zenithLocation = glGetUniformLocation(terrainProgram,"uZenith");
+        const auto locate = [](GLuint id) {
+            const auto at = [id](const char* name) { return glGetUniformLocation(id, name); };
+            return SceneLocations{at("uViewProjection"), at("uEye"), at("uSnap"), at("uLamps"), at("uHorizon"), at("uZenith"),
+                                  at("uDaylight"), at("uFogRange"), at("uKey"), at("uOffset")};
+        };
+        terrainLocations = locate(terrainProgram);
+        modelLocations = locate(modelProgram);
         skyInverseLocation = glGetUniformLocation(skyProgram,"uInverseView");
         skySunLocation = glGetUniformLocation(skyProgram,"uSun");
         skyHorizonLocation = glGetUniformLocation(skyProgram,"uHorizon");
@@ -484,8 +588,6 @@ struct Renderer::Impl {
         postDitherLocation = glGetUniformLocation(postProgram,"uDither");
         glUseProgram(postProgram);
         glUniform1i(glGetUniformLocation(postProgram,"uScene"),0);
-        dayLocation = glGetUniformLocation(terrainProgram,"uDaylight");
-        rangeLocation = glGetUniformLocation(terrainProgram,"uFogRange");
         uiSizeLocation = glGetUniformLocation(uiProgram,"uSize");
         lineVpLocation = glGetUniformLocation(lineProgram,"uViewProjection");
         glUseProgram(terrainProgram);
@@ -493,7 +595,7 @@ struct Renderer::Impl {
         const auto pixels = tilePixels();
         glGenTextures(1,&tiles); glBindTexture(GL_TEXTURE_2D_ARRAY,tiles);
         glPixelStorei(GL_UNPACK_ALIGNMENT,1);
-        glTexImage3D(GL_TEXTURE_2D_ARRAY,0,GL_RGB8,16,16,static_cast<GLsizei>(BlockCount),0,GL_RGB,GL_UNSIGNED_BYTE,pixels.data());
+        glTexImage3D(GL_TEXTURE_2D_ARRAY,0,GL_RGB8,16,16,static_cast<GLsizei>(MaterialCount),0,GL_RGB,GL_UNSIGNED_BYTE,pixels.data());
         glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MIN_FILTER,GL_NEAREST_MIPMAP_NEAREST);
         glGenerateMipmap(GL_TEXTURE_2D_ARRAY); // hard texels up close, less shimmer far away
         glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
@@ -510,9 +612,12 @@ struct Renderer::Impl {
         glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,sizeof(glm::vec3),nullptr);
         glGenVertexArrays(1,&modelVao); glGenBuffers(1,&modelVbo);
         glBindVertexArray(modelVao); glBindBuffer(GL_ARRAY_BUFFER,modelVbo);
+        modelLayout();
+        glGenVertexArrays(1,&farVao); glGenBuffers(1,&farVbo); glGenBuffers(1,&farEbo);
+        glBindVertexArray(farVao); glBindBuffer(GL_ARRAY_BUFFER,farVbo); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,farEbo);
         glEnableVertexAttribArray(0); glEnableVertexAttribArray(1);
-        glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,sizeof(ModelVertex),nullptr);
-        glVertexAttribPointer(1,4,GL_FLOAT,GL_FALSE,sizeof(ModelVertex),reinterpret_cast<void*>(3*sizeof(float)));
+        glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,sizeof(FarVertex),nullptr);
+        glVertexAttribPointer(1,4,GL_UNSIGNED_BYTE,GL_FALSE,sizeof(FarVertex),reinterpret_cast<void*>(sizeof(glm::vec3)));
         glGenVertexArrays(1,&screenVao);
         glGenFramebuffers(1,&framebuffer); glGenTextures(1,&colorTexture);
         glGenRenderbuffers(1,&depthBuffer);
@@ -526,7 +631,7 @@ struct Renderer::Impl {
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
         glBindRenderbuffer(GL_RENDERBUFFER,depthBuffer);
-        glRenderbufferStorage(GL_RENDERBUFFER,GL_DEPTH_COMPONENT16,w,h);
+        glRenderbufferStorage(GL_RENDERBUFFER,GL_DEPTH_COMPONENT24,w,h);
         glBindFramebuffer(GL_FRAMEBUFFER,framebuffer);
         glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,colorTexture,0);
         glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,depthBuffer);
@@ -550,37 +655,113 @@ struct Renderer::Impl {
     void centered(float center,float y,std::string_view value,float size=2.0F,glm::vec4 color=Ink) {
         text(center-static_cast<float>(value.size())*3*size,y,value,size,color);
     }
-    void outline(const RayHit& target, glm::vec3 origin, const glm::mat4& vp) {
-        const glm::vec3 lo=glm::vec3(target.block.x,target.block.y,target.block.z)-origin-glm::vec3(0.003F);
-        const glm::vec3 hi=lo+glm::vec3(1.006F);
-        std::array<glm::vec3,8> corners{};
-        for(int i=0;i<8;++i) corners[static_cast<std::size_t>(i)]={i&1?hi.x:lo.x,i&2?hi.y:lo.y,i&4?hi.z:lo.z};
-        std::array<glm::vec3,24> lines{};
-        std::size_t n=0;
-        for(int i=0;i<8;++i) for(int bit=1;bit<=4;bit*=2) if(!(i&bit)) {
-            lines[n++]=corners[static_cast<std::size_t>(i)]; lines[n++]=corners[static_cast<std::size_t>(i|bit)];
+    // Ring on the ground showing where and how widely the tool works.
+    void ring(const RayHit& target, double radius, glm::dvec3 origin, const glm::mat4& vp) {
+        constexpr std::size_t Segments = 28;
+        const glm::vec3 normal(target.normal), center(target.position + target.normal * 0.12 - origin);
+        const glm::vec3 u = glm::normalize(glm::cross(normal, std::abs(normal.y) < 0.9F ? glm::vec3(0, 1, 0) : glm::vec3(1, 0, 0)));
+        const glm::vec3 v = glm::cross(normal, u);
+        std::array<glm::vec3, Segments> points{};
+        for (std::size_t i = 0; i < Segments; ++i) {
+            const float angle = static_cast<float>(i) / Segments * 6.2832F;
+            points[i] = center + (u * std::cos(angle) + v * std::sin(angle)) * static_cast<float>(radius);
         }
         glUseProgram(lineProgram); glUniformMatrix4fv(lineVpLocation,1,GL_FALSE,glm::value_ptr(vp));
         glBindVertexArray(lineVao); glBindBuffer(GL_ARRAY_BUFFER,lineVbo);
-        glBufferData(GL_ARRAY_BUFFER,sizeof(lines),lines.data(),GL_STREAM_DRAW);
-        glDrawArrays(GL_LINES,0,24);
+        glBufferData(GL_ARRAY_BUFFER,sizeof(points),points.data(),GL_STREAM_DRAW);
+        glDisable(GL_DEPTH_TEST); // readable across uneven ground
+        glDrawArrays(GL_LINE_LOOP,0,static_cast<GLsizei>(Segments));
+        glEnable(GL_DEPTH_TEST);
     }
-    void buildModels(const Creatures& scene,glm::dvec3 origin) {
+    // Rebuilds heights when the player has moved far enough, and the patch list whenever
+    // streaming changes which columns are covered by detailed terrain.
+    void updateFar(ChunkPos center) {
+        const bool moved = !farBuilt || std::abs(center.x - farCenter.x) > 3 || std::abs(center.z - farCenter.z) > 3;
+        if (!moved && !farHoles) return;
+        const auto index = [](int i, int j) { return static_cast<std::size_t>(j * FarSide + i); };
+        glBindVertexArray(farVao);
+        if (moved) {
+            farCenter = center;
+            farBuilt = true;
+            const double baseX = (center.x - FarReach) * ChunkSize, baseZ = (center.z - FarReach) * ChunkSize;
+            std::vector<double> heights(static_cast<std::size_t>(FarSide * FarSide));
+            for (int j = 0; j < FarSide; ++j) for (int i = 0; i < FarSide; ++i) {
+                const double x = std::clamp(baseX + i * FarStep, -1.0 * WorldLimit, 1.0 * WorldLimit);
+                const double z = std::clamp(baseZ + j * FarStep, -1.0 * WorldLimit, 1.0 * WorldLimit);
+                heights[index(i, j)] = terrain.height(x, z);
+            }
+            // The second copy sits lower and forms skirts that hide the change in detail.
+            std::vector<FarVertex> vertices(heights.size() * 2);
+            for (int j = 0; j < FarSide; ++j) for (int i = 0; i < FarSide; ++i) {
+                const double h = heights[index(i, j)];
+                const double sx = (heights[index(std::min(i + 1, FarSide - 1), j)] - heights[index(std::max(i - 1, 0), j)]) / (2.0 * FarStep);
+                const double sz = (heights[index(i, std::min(j + 1, FarSide - 1))] - heights[index(i, std::max(j - 1, 0))]) / (2.0 * FarStep);
+                const auto material = static_cast<std::uint8_t>(terrain.surface(baseX + i * FarStep, baseZ + j * FarStep, std::sqrt(sx * sx + sz * sz) * 1.6));
+                FarVertex v{{static_cast<float>(i * FarStep + 1) * Vertex::Scale, static_cast<float>(h) * Vertex::Scale,
+                             static_cast<float>(j * FarStep + 1) * Vertex::Scale}, {material, 255, 0, 0}};
+                vertices[index(i, j)] = v;
+                v.position.y -= 9.0F * Vertex::Scale;
+                vertices[index(i, j) + heights.size()] = v;
+            }
+            glBindBuffer(GL_ARRAY_BUFFER,farVbo); fill(GL_ARRAY_BUFFER, vertices, GL_STATIC_DRAW);
+        }
+        farHoles = false;
+        std::vector<std::uint32_t> indices;
+        indices.reserve(60'000);
+        constexpr int Per = ChunkSize / FarStep;
+        const auto lowered = static_cast<std::uint32_t>(FarSide * FarSide);
+        const auto covered = [&](int px, int pz) { return meshes.contains({farCenter.x - FarReach + px, farCenter.z - FarReach + pz}); };
+        for (int pz = 0; pz < FarReach * 2; ++pz) for (int px = 0; px < FarReach * 2; ++px) {
+            if (covered(px, pz)) continue;
+            for (int j = pz * Per; j < (pz + 1) * Per; ++j) for (int i = px * Per; i < (px + 1) * Per; ++i) {
+                const auto a = static_cast<std::uint32_t>(index(i, j)), b = a + 1, c = a + static_cast<std::uint32_t>(FarSide), d = c + 1;
+                indices.insert(indices.end(), {a, c, b, c, d, b});
+            }
+            const auto skirt = [&](int i0, int j0, int i1, int j1) {
+                const auto a = static_cast<std::uint32_t>(index(i0, j0)), b = static_cast<std::uint32_t>(index(i1, j1));
+                indices.insert(indices.end(), {a, b, a + lowered, b, b + lowered, a + lowered, a, a + lowered, b, b, a + lowered, b + lowered});
+            };
+            for (int k = 0; k < Per; ++k) {
+                const int i = px * Per, j = pz * Per;
+                if (covered(px - 1, pz)) skirt(i, j + k, i, j + k + 1);
+                if (covered(px + 1, pz)) skirt(i + Per, j + k, i + Per, j + k + 1);
+                if (covered(px, pz - 1)) skirt(i + k, j, i + k + 1, j);
+                if (covered(px, pz + 1)) skirt(i + k, j + Per, i + k + 1, j + Per);
+            }
+        }
+        farCount = static_cast<GLsizei>(indices.size());
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,farEbo); fill(GL_ELEMENT_ARRAY_BUFFER, indices, GL_DYNAMIC_DRAW);
+    }
+    void buildModels(const Creatures* scene,const Player& player,glm::dvec3 origin) {
         models.clear();
         ModelBuilder builder{models};
-        for(const auto& c:scene.creatures()) builder.creature(c,glm::vec3(c.position-origin));
-        for(const auto& shot:scene.projectiles()) {
+        const auto& beacons=player.state().beacons;
+        for(std::size_t i=0;i<beacons.size();++i) if(glm::length(beacons[i]-player.feet())<200.0)
+            builder.beacon(glm::vec3(beacons[i]-origin),i+1==beacons.size());
+        if(!scene) return;
+        for(const auto& c:scene->creatures()) builder.creature(c,glm::vec3(c.position-origin));
+        builder.exposure=1.0F;
+        for(const auto& shot:scene->projectiles()) {
             const auto at=glm::translate(glm::mat4(1.0F),glm::vec3(shot.position-origin));
             const auto spun=glm::rotate(at,static_cast<float>(shot.life)*9.0F,glm::normalize(glm::vec3(1,2,0.5F)));
-            builder.box(spun,glm::vec3(-0.17F),glm::vec3(0.17F),1.0F,shot.reflected?glm::vec3(1.0F,0.97F,0.85F):glm::vec3(1.0F,0.42F,0.08F),true);
+            if(shot.charge) {
+                builder.box(spun,glm::vec3(-0.14F,-0.2F,-0.14F),glm::vec3(0.14F,0.2F,0.14F),0.8F,{0.25F,0.22F,0.26F});
+                builder.box(spun,glm::vec3(-0.16F,-0.05F,-0.16F),glm::vec3(0.16F,0.05F,0.16F),1.0F,{1.0F,0.30F,0.10F},true);
+            } else builder.box(spun,glm::vec3(-0.17F),glm::vec3(0.17F),1.0F,shot.reflected?glm::vec3(1.0F,0.97F,0.85F):glm::vec3(1.0F,0.42F,0.08F),true);
         }
-        for(const auto& p:scene.particles())
+        for(const auto& p:scene->particles())
             builder.box(glm::translate(glm::mat4(1.0F),glm::vec3(p.position-origin)),glm::vec3(-p.size),glm::vec3(p.size),1.0F,p.color,p.glowing);
+    }
+    void drawModels(glm::vec3 offset) {
+        if(models.empty()) return;
+        glUniform3fv(modelLocations.offset,1,glm::value_ptr(offset));
+        glBindVertexArray(modelVao); glBindBuffer(GL_ARRAY_BUFFER,modelVbo); fill(GL_ARRAY_BUFFER,models,GL_STREAM_DRAW);
+        glDrawArrays(GL_TRIANGLES,0,static_cast<GLsizei>(models.size()));
+        ++statistics.drawCalls; statistics.triangles+=models.size()/3;
     }
     void hud(const Player& player,int width,int height,const HudState& state) {
         ui.clear();
         // One UI unit is one window pixel: fractional scaling drops bitmap font rows.
-        // Nine slots need 618 units, which fits the 640px minimum window width.
         const float w=static_cast<float>(width),h=static_cast<float>(height);
         rect(20,20,278,70,Panel); rect(20,20,3,70,Accent);
         text(36,32,"ASHFALL",3,Ink); text(37,61,"A WORLD WORTH LEAVING BEHIND",1,Muted);
@@ -593,10 +774,10 @@ struct Renderer::Impl {
             text(34,120,"FIELD GUIDE",2,Accent);
             text(34,147,"WASD MOVE  /  MOUSE LOOK",1.5F);
             text(34,165,"SPACE JUMP  /  SHIFT SPRINT",1.5F);
-            text(34,183,"HOLD LMB MINE  /  RMB BUILD",1.5F);
+            text(34,183,"LMB DIG  /  RMB USE TOOL",1.5F);
             text(34,201,"LMB STRIKE  /  PARRY SHOTS",1.5F);
-            text(34,219,"F FIRE 1 IRON ORE",1.5F);
-            text(34,237,"1-9 SELECT  /  F1 HIDE GUIDE",1.5F);
+            text(34,219,"F FIRE IRON  /  [ ] BRUSH",1.5F);
+            text(34,237,"1-4 TOOL  /  F1 HIDE GUIDE",1.5F);
         }
         if(state.debug) {
             rect(20,state.help?284:106,370,103,Panel);
@@ -610,29 +791,37 @@ struct Renderer::Impl {
             std::snprintf(buffer,sizeof(buffer),"GEN %.2F MS  MESH %.2F MS",state.world.lastGenerationMs,state.world.lastMeshMs);
             text(32,y+60,buffer,1.5F);
         }
-        const float slot=62,gap=5,total=9*slot+8*gap,left=(w-total)/2,top=h-91;
-        rect(left-10,top-10,total+20,82,Panel);
-        const float health=static_cast<float>(std::clamp(player.state().health/Player::MaxHealth,0.0,1.0));
-        rect(left-10,top-32,total+20,20,Panel);
-        rect(left-8,top-30,(total+16)*health,16,health>0.3F?glm::vec4(0.78F,0.06F,0.05F,1):Accent);
-        text(left-2,top-29,"HP "+std::to_string(static_cast<int>(std::ceil(player.state().health))),2,Ink);
-        for(int i=0;i<9;++i) {
+        static constexpr std::array<std::string_view, ToolCount> Tools = {"RAISE", "FLATTEN", "BEACON", "CHARGE"};
+        const float slot=118,gap=5,total=ToolCount*slot+(ToolCount-1)*gap,left=(w-total)/2,top=h-67;
+        rect(left-10,top-8,total+20,56,Panel);
+        const auto gauge=[&](float y,double value,double most,glm::vec4 color,const std::string& label) {
+            rect(left-10,y,total+20,20,Panel);
+            rect(left-8,y+2,(total+16)*static_cast<float>(std::clamp(value/most,0.0,1.0)),16,color);
+            text(left-2,y+3,label,2,Ink);
+        };
+        const auto whole=[](double value) { return std::to_string(static_cast<int>(std::ceil(value))); };
+        const auto stored=[](double value) { return std::to_string(static_cast<int>(value+1.0e-6)); };
+        const double health=player.state().health;
+        gauge(top-52,player.amount(Item::Soil),SoilCapacity,{0.46F,0.25F,0.17F,1},"SOIL "+stored(player.amount(Item::Soil)));
+        gauge(top-30,health,Player::MaxHealth,health>30?glm::vec4(0.78F,0.06F,0.05F,1):Accent,"HP "+whole(health));
+        const std::string ore="IRON "+stored(player.amount(Item::Iron))+"   CRYSTAL "+stored(player.amount(Item::Crystal));
+        text(left+total+2-static_cast<float>(ore.size())*12,top-49,ore,2,Ink);
+        for(int i=0;i<ToolCount;++i) {
             const float x=left+i*(slot+gap);
             const bool selected=i==player.state().selected;
-            rect(x,top,slot,slot,selected?glm::vec4(0.30F,0.06F,0.05F,1):glm::vec4(0.09F,0.07F,0.08F,1));
-            if(selected) { rect(x,top+slot-3,slot,3,Accent); rect(x,top,slot,2,Accent); }
-            const auto block=Hotbar[static_cast<std::size_t>(i)];
-            const auto& rgb=info(block).color;
-            const glm::vec4 color{rgb[0]/255.0F,rgb[1]/255.0F,rgb[2]/255.0F,1};
-            rect(x+19,top+13,25,22,color); rect(x+19,top+29,25,6,color*glm::vec4(0.7F,0.7F,0.7F,1));
-            text(x+5,top+5,std::to_string(i+1),1,Muted);
-            const auto count=player.state().inventory[static_cast<std::size_t>(block)];
-            centered(x+slot/2,top+44,count>999?"999+":std::to_string(count),1.5F,count?Ink:Muted);
+            rect(x,top,slot,40,selected?glm::vec4(0.30F,0.06F,0.05F,1):glm::vec4(0.09F,0.07F,0.08F,1));
+            if(selected) { rect(x,top+37,slot,3,Accent); rect(x,top,slot,2,Accent); }
+            text(x+6,top+6,std::to_string(i+1),1,Muted);
+            const auto tool=static_cast<Tool>(i);
+            const bool counted=tool==Tool::Beacon||tool==Tool::Charge;
+            centered(x+slot/2,top+(counted?9:14),Tools[static_cast<std::size_t>(i)],2,selected?Ink:Muted);
+            if(counted) {
+                const double count=player.amount(tool==Tool::Beacon?Item::Beacon:Item::Charge);
+                centered(x+slot/2,top+26,"X"+stored(count),1,count>=1?Ink:Muted);
+            }
         }
-        const Block selected=Hotbar[static_cast<std::size_t>(player.state().selected)];
-        centered(w/2,top-54,info(selected).name,2,Ink);
-        const float hintY=w>=1190?h-22:h-139; // clear of the hotbar in narrow windows
-        text(20,hintY,"R  LOG > 4 PLANKS    G  2 SAND + ORE > GLASS",1,Ink);
+        const float hintY=w>=1190?h-22:h-136; // clear of the hotbar in narrow windows
+        text(20,hintY,"R  BEACON: 3 IRON 2 CRYSTAL    G  CHARGE: 2 IRON 1 CRYSTAL",1,Ink);
         const std::string right="F5 SAVE  /  F9 RELOAD  /  ESC PAUSE";
         text(w-static_cast<float>(right.size())*6-20,hintY,right,1,Ink);
         if(!state.paused && !player.dead()) {
@@ -643,16 +832,12 @@ struct Renderer::Impl {
                 rect(w/2-42,h/2+45,84,4,Panel); rect(w/2-42,h/2+45,84*state.enemyHealth,4,Accent);
             } else if(state.target) {
                 centered(w/2,h/2+26,info(state.target->material).name,1.5F);
-                if(player.miningProgress()>0) {
-                    rect(w/2-42,h/2+45,84,4,Panel);
-                    rect(w/2-42,h/2+45,84*player.miningProgress(),4,Accent);
-                }
             }
         }
         if(!state.message.empty()) {
             const float length=std::min(static_cast<float>(state.message.size())*9.0F,w-60);
-            rect((w-length)/2-12,h-182,length+24,29,Panel);
-            centered(w/2,h-173,state.message,1.5F,Accent);
+            rect((w-length)/2-12,h-176,length+24,29,Panel);
+            centered(w/2,h-167,state.message,1.5F,Accent);
         }
         if(player.hurtFlash()>0) rect(0,0,w,h,glm::vec4(0.75F,0.0F,0.0F,0.38F*player.hurtFlash()));
         if(player.dead() && !state.paused) {
@@ -671,7 +856,7 @@ struct Renderer::Impl {
             centered(w/2,h/2+9,"F9   RELOAD LAST CHECKPOINT",2);
             centered(w/2,h/2+42,"F3   PERFORMANCE DETAILS",2);
             centered(w/2,h/2+75,"Q   SAVE AND QUIT",2);
-            centered(w/2,h/2+116,"BUILD SOMETHING THAT OUTLASTS YOU.",1.5F,Muted);
+            centered(w/2,h/2+116,"SHAPE SOMETHING THAT OUTLASTS YOU.",1.5F,Muted);
         }
         glUseProgram(uiProgram); glUniform2f(uiSizeLocation,w,h);
         glBindVertexArray(uiVao); glBindBuffer(GL_ARRAY_BUFFER,uiVbo);
@@ -680,12 +865,21 @@ struct Renderer::Impl {
     }
 };
 
-Renderer::Renderer() : impl_(std::make_unique<Impl>()) { impl_->initialize(); }
+Renderer::Renderer(const Terrain& terrain) : impl_(std::make_unique<Impl>(terrain)) { impl_->initialize(); }
+void Renderer::setTerrain(const Terrain& terrain) { impl_->terrain=terrain; impl_->farBuilt=false; }
 Renderer::~Renderer() = default;
 void Renderer::sync(std::vector<MeshUpdate> updates,std::span<const ChunkPos> resident) {
     std::unordered_set<ChunkPos,ChunkHash> keep(resident.begin(),resident.end());
-    std::erase_if(impl_->meshes,[&](const auto& pair){return !keep.contains(pair.first);});
-    for(auto& update:updates) if(keep.contains(update.pos)) impl_->meshes[update.pos].upload(update.mesh);
+    if(std::erase_if(impl_->meshes,[&](const auto& pair){return !keep.contains(pair.first);})) impl_->farHoles=true;
+    std::vector<ModelVertex> props;
+    for(auto& update:updates) if(keep.contains(update.pos)) {
+        props.clear();
+        ModelBuilder builder{props};
+        for(const auto& prop:update.props) builder.prop(prop);
+        const auto [mesh,added]=impl_->meshes.try_emplace(update.pos);
+        mesh->second.upload(update.mesh,props);
+        impl_->farHoles|=added;
+    }
 }
 void Renderer::draw(const Player& player,int width,int height,const RenderStyle& style,const HudState& hud,const Creatures* creatures) {
     if(width<=0||height<=0) return;
@@ -704,17 +898,33 @@ void Renderer::draw(const Player& player,int width,int height,const RenderStyle&
     const auto eye=player.eye();
     const glm::dvec3 worldOrigin{std::floor(eye.x/ChunkSize)*ChunkSize,0,std::floor(eye.z/ChunkSize)*ChunkSize};
     const glm::vec3 localEye=glm::vec3(eye-worldOrigin);
-    const float farPlane=static_cast<float>((hud.radius+2)*ChunkSize);
-    const auto projection=glm::perspective(glm::radians(72.0F),static_cast<float>(width)/height,0.06F,farPlane);
+    constexpr float FarPlane=360.0F;
+    r.updateFar({floorDiv(static_cast<int>(std::floor(eye.x)),ChunkSize),floorDiv(static_cast<int>(std::floor(eye.z)),ChunkSize)});
+    const auto projection=glm::perspective(glm::radians(72.0F),static_cast<float>(width)/height,0.08F,FarPlane);
     const auto view=glm::lookAt(localEye,localEye+glm::vec3(player.direction()),glm::vec3(0,1,0));
     const auto vp=projection*view;
     const auto frustum=planes(vp);
-    glUseProgram(r.terrainProgram);
-    glUniformMatrix4fv(r.vpLocation,1,GL_FALSE,glm::value_ptr(vp));
-    glUniform3fv(r.eyeLocation,1,glm::value_ptr(localEye)); 
-    glUniform3fv(r.horizonLocation,1,glm::value_ptr(horizon)); glUniform3fv(r.zenithLocation,1,glm::value_ptr(zenith));
-    glUniform1f(r.dayLocation,daylight);
-    glUniform2f(r.rangeLocation,hud.radius*ChunkSize*0.55F,static_cast<float>(hud.radius*ChunkSize));
+    std::array<glm::vec4,4> lamps{};
+    {
+        auto beacons=player.state().beacons;
+        const auto nearer=[&](glm::dvec3 a,glm::dvec3 b){return glm::length(a-eye)<glm::length(b-eye);};
+        std::sort(beacons.begin(),beacons.end(),nearer);
+        for(std::size_t i=0;i<std::min(beacons.size(),lamps.size());++i)
+            lamps[i]=glm::vec4(glm::vec3(beacons[i]+glm::dvec3(0,1.5,0)-worldOrigin),15.0F);
+    }
+    // The key light follows the sun but never drops low enough to leave the ground unlit.
+    const glm::vec3 key=glm::normalize(glm::vec3(sun.x*0.8F,std::max(sun.y,0.0F)*0.7F+0.45F,-0.35F));
+    for(const auto& [id,at]:{std::pair{r.modelProgram,r.modelLocations},std::pair{r.terrainProgram,r.terrainLocations}}) {
+        glUseProgram(id);
+        glUniformMatrix4fv(at.vp,1,GL_FALSE,glm::value_ptr(vp));
+        glUniform3fv(at.eye,1,glm::value_ptr(localEye));
+        glUniform2f(at.snap,r.sceneWidth*0.5F,r.sceneHeight*0.5F); // whole scene pixels
+        glUniform4fv(at.lamps,4,glm::value_ptr(lamps[0]));
+        glUniform3fv(at.horizon,1,glm::value_ptr(horizon)); glUniform3fv(at.zenith,1,glm::value_ptr(zenith));
+        glUniform1f(at.day,daylight);
+        glUniform2f(at.range,50.0F,310.0F);
+        glUniform3fv(at.key,1,glm::value_ptr(key));
+    }
     glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D_ARRAY,r.tiles);
     r.statistics={};
     // Front-to-back column order encourages early depth rejection on older GPUs.
@@ -723,7 +933,7 @@ void Renderer::draw(const Player& player,int width,int height,const RenderStyle&
     for(auto& [pos,mesh]:r.meshes) {
         r.statistics.meshBytes+=mesh.bytes;
         const glm::vec3 offset=glm::vec3(glm::dvec3(pos.x*ChunkSize,0,pos.z*ChunkSize)-worldOrigin);
-        if(mesh.count && visible(frustum,offset,offset+glm::vec3(ChunkSize,WorldHeight,ChunkSize))) {
+        if((mesh.count||mesh.propCount) && visible(frustum,offset-glm::vec3(2,0,2),offset+glm::vec3(ChunkSize+2,WorldHeight,ChunkSize+2))) {
             const auto delta=offset+glm::vec3(8,0,8)-glm::vec3(localEye.x,0,localEye.z);
             draws.push_back({pos,&mesh,glm::dot(delta,delta)});
         }
@@ -731,24 +941,25 @@ void Renderer::draw(const Player& player,int width,int height,const RenderStyle&
     std::sort(draws.begin(),draws.end(),[](const Draw& a,const Draw& b){return a.distance<b.distance;});
     for(const auto& draw:draws) {
         const glm::vec3 offset=glm::vec3(glm::dvec3(draw.pos.x*ChunkSize,0,draw.pos.z*ChunkSize)-worldOrigin);
-        glUniform3fv(r.offsetLocation,1,glm::value_ptr(offset)); glBindVertexArray(draw.mesh->vao);
+        glUniform3fv(r.terrainLocations.offset,1,glm::value_ptr(offset)); glBindVertexArray(draw.mesh->vao);
         glDrawElements(GL_TRIANGLES,draw.mesh->count,GL_UNSIGNED_INT,nullptr);
         ++r.statistics.drawCalls; r.statistics.triangles+=static_cast<std::size_t>(draw.mesh->count)/3;
     }
-    if(creatures) r.buildModels(*creatures,worldOrigin);
-    else r.models.clear();
-    if(!r.models.empty()) {
-        glUseProgram(r.modelProgram); glBindVertexArray(r.modelVao); glBindBuffer(GL_ARRAY_BUFFER,r.modelVbo);
-        glBufferData(GL_ARRAY_BUFFER,static_cast<GLsizeiptr>(r.models.size()*sizeof(ModelVertex)),r.models.data(),GL_STREAM_DRAW);
-        glUniformMatrix4fv(r.modelVpLocation,1,GL_FALSE,glm::value_ptr(vp));
-        glUniform3fv(r.modelEyeLocation,1,glm::value_ptr(localEye));
-        glUniform2f(r.modelSnapLocation,r.sceneWidth*0.25F,r.sceneHeight*0.25F); // two scene pixels
-        glUniform1f(r.modelDayLocation,daylight);
-        glUniform2f(r.modelRangeLocation,hud.radius*ChunkSize*0.55F,static_cast<float>(hud.radius*ChunkSize));
-        glUniform3fv(r.modelHorizonLocation,1,glm::value_ptr(horizon)); glUniform3fv(r.modelZenithLocation,1,glm::value_ptr(zenith));
-        glDrawArrays(GL_TRIANGLES,0,static_cast<GLsizei>(r.models.size()));
-        ++r.statistics.drawCalls; r.statistics.triangles+=r.models.size()/3;
+    if(r.farCount>0) {
+        const glm::vec3 offset=glm::vec3(glm::dvec3((r.farCenter.x-Impl::FarReach)*ChunkSize,0,(r.farCenter.z-Impl::FarReach)*ChunkSize)-worldOrigin);
+        glUniform3fv(r.terrainLocations.offset,1,glm::value_ptr(offset)); glBindVertexArray(r.farVao);
+        glDrawElements(GL_TRIANGLES,r.farCount,GL_UNSIGNED_INT,nullptr);
+        ++r.statistics.drawCalls; r.statistics.triangles+=static_cast<std::size_t>(r.farCount)/3;
     }
+    glUseProgram(r.modelProgram);
+    for(const auto& draw:draws) if(draw.mesh->propCount) {
+        const glm::vec3 offset=glm::vec3(glm::dvec3(draw.pos.x*ChunkSize,0,draw.pos.z*ChunkSize)-worldOrigin);
+        glUniform3fv(r.modelLocations.offset,1,glm::value_ptr(offset)); glBindVertexArray(draw.mesh->propVao);
+        glDrawArrays(GL_TRIANGLES,0,draw.mesh->propCount);
+        ++r.statistics.drawCalls; r.statistics.triangles+=static_cast<std::size_t>(draw.mesh->propCount)/3;
+    }
+    r.buildModels(creatures,player,worldOrigin);
+    r.drawModels(glm::vec3(0.0F));
     // Sky last: terrain depth rejects hidden pixels before the costlier noise runs.
     const auto inverseView=glm::inverse(projection*glm::mat4(glm::mat3(view)));
     glUseProgram(r.skyProgram); glBindVertexArray(r.screenVao);
@@ -756,7 +967,18 @@ void Renderer::draw(const Player& player,int width,int height,const RenderStyle&
     glUniform3fv(r.skySunLocation,1,glm::value_ptr(sun));
     glUniform3fv(r.skyHorizonLocation,1,glm::value_ptr(horizon)); glUniform3fv(r.skyZenithLocation,1,glm::value_ptr(zenith));
     glDrawArrays(GL_TRIANGLES,0,3);
-    if(hud.target && !hud.paused) r.outline(*hud.target,glm::vec3(worldOrigin),vp);
+    if(hud.target && !hud.paused && !player.dead()) r.ring(*hud.target,hud.brush,worldOrigin,vp);
+    if(!player.dead()) { // the held tool draws over everything, so it never clips into walls
+        glClear(GL_DEPTH_BUFFER_BIT);
+        const double stride=player.walked()*2.1,time=static_cast<double>(hud.time);
+        const glm::vec3 sway(std::sin(stride)*0.012,-std::abs(std::cos(stride))*0.012+(hud.working?std::sin(time*55.0)*0.004:0.0),0.0);
+        const auto hand=glm::translate(glm::inverse(view),glm::vec3(0.30F,-0.24F,-0.62F)+sway);
+        r.models.clear();
+        ModelBuilder builder{r.models};
+        builder.exposure=0.8F;
+        builder.tool(hand,hud.working,time);
+        glUseProgram(r.modelProgram); r.drawModels(glm::vec3(0.0F));
+    }
     glBindFramebuffer(GL_FRAMEBUFFER,0); glViewport(0,0,width,height);
     glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE);
     glUseProgram(r.postProgram); glBindVertexArray(r.screenVao); glBindTexture(GL_TEXTURE_2D,r.colorTexture);

@@ -1,6 +1,7 @@
 #include "ashfall/world.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -10,16 +11,13 @@
 #include <mutex>
 #include <stdexcept>
 #include <thread>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 
 namespace ashfall {
 namespace {
 using Clock = std::chrono::steady_clock;
-
-bool inWorld(int x, int z) {
-    return x >= -WorldLimit && x < WorldLimit && z >= -WorldLimit && z < WorldLimit;
-}
 
 ChunkPos columnAt(double x, double z) {
     if (!std::isfinite(x) || !std::isfinite(z) || x < -WorldLimit || x >= WorldLimit ||
@@ -35,18 +33,8 @@ bool validColumn(ChunkPos pos) {
            pos.z >= -WorldLimit / ChunkSize && pos.z < WorldLimit / ChunkSize;
 }
 
-bool withinHalo(ChunkPos column, BlockPos block) {
-    const int localX = block.x - column.x * ChunkSize;
-    const int localZ = block.z - column.z * ChunkSize;
-    return localX >= -1 && localX <= ChunkSize && localZ >= -1 && localZ <= ChunkSize;
-}
-
-void applyEdits(ChunkData& data, ChunkPos column, const std::vector<Edit>& edits) {
-    for (const Edit& edit : edits) {
-        data.set(edit.pos.x - column.x * ChunkSize, edit.pos.y,
-                 edit.pos.z - column.z * ChunkSize, edit.block);
-    }
-}
+bool withinHalo(int x, int z) { return x >= -1 && x <= ChunkSize && z >= -1 && z <= ChunkSize; }
+double occupancy(double density) { return std::clamp(0.5 + density, 0.0, 1.0); }
 
 double milliseconds(Clock::time_point from, Clock::time_point to) {
     return std::chrono::duration<double, std::milli>(to - from).count();
@@ -56,21 +44,25 @@ double milliseconds(Clock::time_point from, Clock::time_point to) {
 struct World::Impl {
     struct Entry {
         std::shared_ptr<ChunkData> data;
+        std::shared_ptr<const std::vector<Prop>> props;
         std::uint64_t revision = 1;
         std::uint64_t flight = 0;
         bool needsMesh = true;
     };
+    struct HaloEdit { int x{}, y{}, z{}; Sample sample; }; // column-local, may lie in the halo
     struct Job {
         ChunkPos pos;
         std::uint64_t ticket{}, revision{};
         std::shared_ptr<const ChunkData> snapshot;
-        std::vector<Edit> edits;
+        std::shared_ptr<const std::vector<Prop>> props;
+        std::vector<HaloEdit> edits;
     };
     struct Result {
         ChunkPos pos;
         std::uint64_t ticket{}, revision{};
         std::shared_ptr<ChunkData> generated;
-        Mesh mesh;
+        std::shared_ptr<const std::vector<Prop>> props;
+        MeshUpdate update;
         std::exception_ptr error;
         double generationMs{}, meshMs{};
     };
@@ -82,9 +74,10 @@ struct World::Impl {
     std::size_t outstanding = 0;
     std::uint64_t nextTicket = 1;
     std::unordered_map<ChunkPos, Entry, ChunkHash> columns;
-    // A local voxel key bounds duplicate edits to one record per modified voxel.
-    std::unordered_map<ChunkPos, std::unordered_map<int, Edit>, ChunkHash> unsaved;
-    std::unordered_map<ChunkPos, Mesh, ChunkHash> uploads;
+    // Edits by owning column, read from the save on first use.
+    struct ColumnEdits { std::unordered_map<std::uint16_t, Sample> samples; bool dirty = false; };
+    std::unordered_map<ChunkPos, ColumnEdits, ChunkHash> edits;
+    std::unordered_map<ChunkPos, MeshUpdate, ChunkHash> uploads;
     std::vector<ChunkPos> offsets;
     double lastGenerationMs{}, lastMeshMs{};
 
@@ -146,15 +139,15 @@ struct World::Impl {
             result.revision = job.revision;
             try {
                 auto meshInput = job.snapshot;
+                result.props = job.props;
                 if (!meshInput) {
                     const auto begin = Clock::now();
-                    result.generated = std::make_shared<ChunkData>(terrain.generate(job.pos));
-                    applyEdits(*result.generated, job.pos, job.edits);
+                    std::tie(result.generated, result.props) = create(job.pos, job.edits);
                     meshInput = result.generated;
                     result.generationMs = milliseconds(begin, Clock::now());
                 }
                 const auto begin = Clock::now();
-                result.mesh = buildMesh(*meshInput);
+                result.update = present(job.pos, *meshInput, *result.props);
                 result.meshMs = milliseconds(begin, Clock::now());
             } catch (...) {
                 result.error = std::current_exception();
@@ -166,20 +159,43 @@ struct World::Impl {
         }
     }
 
-    std::vector<Edit> editsFor(ChunkPos pos) const {
-        auto edits = store.loadEdits(pos);
-        // Database state is followed by unsaved changes, so recent edits win.
-        for (int dz = -1; dz <= 1; ++dz) {
-            for (int dx = -1; dx <= 1; ++dx) {
-                const auto found = unsaved.find({pos.x + dx, pos.z + dz});
-                if (found == unsaved.end()) continue;
-                for (const auto& [key, edit] : found->second) {
-                    (void)key;
-                    if (withinHalo(pos, edit.pos)) edits.push_back(edit);
-                }
+    using Created = std::pair<std::shared_ptr<ChunkData>, std::shared_ptr<const std::vector<Prop>>>;
+    [[nodiscard]] Created create(ChunkPos pos, const std::vector<HaloEdit>& changes) const {
+        auto data = std::make_shared<ChunkData>(terrain.generate(pos));
+        auto props = std::make_shared<const std::vector<Prop>>(terrain.props(pos, *data));
+        for (const auto& e : changes) data->set(e.x, e.y, e.z, e.sample);
+        return {std::move(data), std::move(props)};
+    }
+    static MeshUpdate present(ChunkPos pos, const ChunkData& data, const std::vector<Prop>& props) {
+        MeshUpdate update{pos, buildMesh(data), {}};
+        for (const auto& prop : props) if (prop.standing(data)) update.props.push_back(prop);
+        return update;
+    }
+
+    ColumnEdits& columnEdits(ChunkPos pos) {
+        const auto [found, inserted] = edits.try_emplace(pos);
+        if (inserted && validColumn(pos)) {
+            try {
+                for (const auto& e : store.loadColumn(pos)) found->second.samples.emplace(e.key, e.sample);
+            } catch (...) { edits.erase(found); throw; }
+        }
+        return found->second;
+    }
+
+    std::vector<HaloEdit> editsFor(ChunkPos pos) {
+        std::vector<HaloEdit> result;
+        for (int dz = -1; dz <= 1; ++dz) for (int dx = -1; dx <= 1; ++dx) {
+            for (const auto& [key, sample] : columnEdits({pos.x + dx, pos.z + dz}).samples) {
+                const int x = key % ChunkSize + dx * ChunkSize, z = key / ChunkSize % ChunkSize + dz * ChunkSize;
+                if (withinHalo(x, z)) result.push_back({x, key / (ChunkSize * ChunkSize), z, sample});
             }
         }
-        return edits;
+        return result;
+    }
+
+    [[nodiscard]] const ChunkData* data(int cx, int cz) const {
+        const auto found = columns.find({cx, cz});
+        return found == columns.end() ? nullptr : found->second.data.get();
     }
 
     void complete() {
@@ -197,15 +213,19 @@ struct World::Impl {
             if (found == columns.end() || found->second.flight != result.ticket) continue;
             Entry& entry = found->second;
             entry.flight = 0;
-            if (entry.revision != result.revision) continue;
             if (result.error) std::rethrow_exception(result.error);
+            const bool current = entry.revision == result.revision;
             if (result.generated) {
+                if (!current) continue; // generated without an edit made meanwhile
                 entry.data = std::move(result.generated);
+                entry.props = std::move(result.props);
                 lastGenerationMs = result.generationMs;
             }
-            entry.needsMesh = false;
+            // While sculpting, a slightly old mesh is shown and another rebuild follows;
+            // waiting for a pause in the edits would freeze the visible ground.
+            if (current) entry.needsMesh = false;
             lastMeshMs = result.meshMs;
-            uploads.insert_or_assign(result.pos, std::move(result.mesh));
+            uploads.insert_or_assign(result.pos, std::move(result.update));
         }
     }
 
@@ -215,6 +235,7 @@ struct World::Impl {
         job.revision = entry.revision;
         job.ticket = nextTicket++;
         job.snapshot = entry.data;
+        job.props = entry.props;
         if (!job.snapshot) job.edits = editsFor(pos);
         entry.flight = job.ticket;
         {
@@ -235,14 +256,14 @@ void World::loadSpawn(double x, double z) {
     auto& entry = impl_->columns[pos];
     if (entry.data) return;
     const auto begin = Clock::now();
-    auto data = std::make_shared<ChunkData>(impl_->terrain.generate(pos));
-    applyEdits(*data, pos, impl_->editsFor(pos));
+    auto [data, props] = impl_->create(pos, impl_->editsFor(pos));
     impl_->lastGenerationMs = milliseconds(begin, Clock::now());
     const auto meshBegin = Clock::now();
-    auto mesh = buildMesh(*data);
+    auto mesh = Impl::present(pos, *data, *props);
     impl_->lastMeshMs = milliseconds(meshBegin, Clock::now());
     ++entry.revision; // Any older asynchronous generation is now obsolete.
     entry.data = std::move(data);
+    entry.props = std::move(props);
     entry.needsMesh = false;
     impl_->uploads.insert_or_assign(pos, std::move(mesh));
 }
@@ -258,6 +279,12 @@ void World::update(double x, double z) {
         } else {
             ++it;
         }
+    }
+    if (impl_->edits.size() > impl_->columns.size() * 2 + 64) {
+        std::erase_if(impl_->edits, [&](const auto& item) {
+            return !item.second.dirty && (std::abs(item.first.x - center.x) > impl_->radius + 3 ||
+                                          std::abs(item.first.z - center.z) > impl_->radius + 3);
+        });
     }
     impl_->complete();
     for (ChunkPos offset : impl_->offsets) {
@@ -285,41 +312,136 @@ void World::update(double x, double z) {
     }
 }
 
-Block World::block(int x, int y, int z) const {
-    if (!inWorld(x, z) || y < 0) return Block::Bedrock;
-    if (y >= WorldHeight) return Block::Air;
-    const ChunkPos pos{floorDiv(x, ChunkSize), floorDiv(z, ChunkSize)};
-    const auto found = impl_->columns.find(pos);
-    if (found == impl_->columns.end() || !found->second.data) return Block::Bedrock;
-    return found->second.data->get(x - pos.x * ChunkSize, y, z - pos.z * ChunkSize);
+Sample World::sample(int x, int y, int z) const {
+    constexpr Sample Barrier{127, static_cast<std::uint8_t>(Material::Bedrock)};
+    if (y < 0) return Barrier;
+    if (y > WorldHeight) return {};
+    const int cx = floorDiv(x, ChunkSize), cz = floorDiv(z, ChunkSize);
+    const auto* data = impl_->data(cx, cz);
+    return data ? data->get(x - cx * ChunkSize, y, z - cz * ChunkSize) : Barrier;
 }
 
-bool World::loaded(int x, int z) const {
-    if (!inWorld(x, z)) return false;
-    const auto found = impl_->columns.find({floorDiv(x, ChunkSize), floorDiv(z, ChunkSize)});
-    return found != impl_->columns.end() && static_cast<bool>(found->second.data);
+Field World::field(glm::dvec3 p) const {
+    const double limit = WorldLimit;
+    if (!(std::abs(p.x) < limit && std::abs(p.z) < limit)) return {3.0, {}};
+    if (p.y >= WorldHeight) return {-3.0, {}};
+    if (!(p.y > 0.0)) return {3.0, {0, -1, 0}};
+    const glm::ivec3 cell(glm::floor(p));
+    const int cx = floorDiv(cell.x, ChunkSize), cz = floorDiv(cell.z, ChunkSize);
+    const auto* data = impl_->data(cx, cz);
+    if (!data) return {3.0, {}};
+    const glm::dvec3 t = p - glm::dvec3(cell);
+    const int x = cell.x - cx * ChunkSize, z = cell.z - cz * ChunkSize;
+    // All eight corners are in this column because its halo covers the far side.
+    const auto v = [&](int i, int j, int k) { return data->get(x + i, cell.y + j, z + k).value(); };
+    const double a = v(0,0,0), b = v(1,0,0), c = v(0,1,0), d = v(1,1,0), e = v(0,0,1), f = v(1,0,1), g = v(0,1,1), h = v(1,1,1);
+    const double y0z0 = glm::mix(a, b, t.x), y1z0 = glm::mix(c, d, t.x), y0z1 = glm::mix(e, f, t.x), y1z1 = glm::mix(g, h, t.x);
+    const double z0 = glm::mix(y0z0, y1z0, t.y), z1 = glm::mix(y0z1, y1z1, t.y);
+    return {glm::mix(z0, z1, t.z),
+            {glm::mix(glm::mix(b - a, d - c, t.y), glm::mix(f - e, h - g, t.y), t.z),
+             glm::mix(y1z0 - y0z0, y1z1 - y0z1, t.z), z1 - z0}};
 }
 
-bool World::setBlock(BlockPos pos, Block block) {
-    if (!inWorld(pos.x, pos.z) || pos.y <= 0 || pos.y >= WorldHeight ||
-        !validBlock(static_cast<int>(block)) || block == Block::Bedrock) return false;
-    const ChunkPos owner{floorDiv(pos.x, ChunkSize), floorDiv(pos.z, ChunkSize)};
-    const auto ownColumn = impl_->columns.find(owner);
-    if (ownColumn == impl_->columns.end() || !ownColumn->second.data) return false;
-    const auto previous = ownColumn->second.data->get(pos.x - owner.x * ChunkSize, pos.y,
-                                                     pos.z - owner.z * ChunkSize);
-    if (previous == block || previous == Block::Bedrock) return false;
+bool World::loaded(double x, double z) const {
+    if (!(std::abs(x) < WorldLimit && std::abs(z) < WorldLimit)) return false;
+    return impl_->data(floorDiv(static_cast<int>(std::floor(x)), ChunkSize),
+                       floorDiv(static_cast<int>(std::floor(z)), ChunkSize)) != nullptr;
+}
 
-    const int localKey = pos.y * ChunkSize * ChunkSize +
-                        (pos.z - owner.z * ChunkSize) * ChunkSize + pos.x - owner.x * ChunkSize;
-    impl_->unsaved[owner].insert_or_assign(localKey, Edit{pos, block});
-    for (int dz = -1; dz <= 1; ++dz) {
-        for (int dx = -1; dx <= 1; ++dx) {
-            const ChunkPos neighbor{owner.x + dx, owner.z + dz};
-            if (!withinHalo(neighbor, pos)) continue;
-            const auto found = impl_->columns.find(neighbor);
+double World::exposure(glm::dvec3 p) const {
+    if (!loaded(p.x, p.z)) return 1.0;
+    const int x = static_cast<int>(std::floor(p.x)), z = static_cast<int>(std::floor(p.z));
+    for (int y = WorldHeight - 1; y > p.y + 1.0; --y) {
+        if (sample(x, y, z).solid()) return std::exp(-(y - p.y) / 5.0);
+    }
+    return 1.0;
+}
+
+std::vector<glm::dvec4> World::obstacles(glm::dvec3 p) const {
+    std::vector<glm::dvec4> result;
+    const auto column = [](double v) { return floorDiv(static_cast<int>(std::floor(v)), ChunkSize); };
+    for (int cz = column(p.z - 1.5); cz <= column(p.z + 1.5); ++cz) for (int cx = column(p.x - 1.5); cx <= column(p.x + 1.5); ++cx) {
+        const auto found = impl_->columns.find({cx, cz});
+        if (found == impl_->columns.end() || !found->second.data) continue;
+        for (const auto& prop : *found->second.props) {
+            const glm::dvec3 base = glm::dvec3(prop.position) + glm::dvec3(cx * ChunkSize, 0, cz * ChunkSize);
+            const double radius = propRadius(prop);
+            if (radius > 0.0 && std::abs(base.x - p.x) < 1.5 && std::abs(base.z - p.z) < 1.5 &&
+                std::abs(base.y - p.y) < 3.0 && prop.standing(*found->second.data)) result.emplace_back(base, radius);
+        }
+    }
+    return result;
+}
+
+SculptResult World::sculpt(const Brush& brush) {
+    SculptResult result;
+    const auto& c = brush.center;
+    if (!std::isfinite(c.x + c.y + c.z + brush.radius + brush.rate) || brush.radius <= 0.0 || brush.radius > 8.0 || brush.rate <= 0.0 ||
+        !loaded(c.x, c.z)) return result;
+    struct Change { int x, y, z; Sample sample; };
+    std::vector<Change> changes;
+    const double reach = brush.mode == SculptMode::Flatten ? brush.radius : brush.radius + 1.5;
+    const glm::ivec3 lo(glm::ceil(c - reach)), hi(glm::floor(c + reach));
+    double spent = 0.0;
+    for (int y = std::max(lo.y, 1); y <= std::min(hi.y, WorldHeight - 4); ++y) {
+        for (int z = lo.z; z <= hi.z; ++z) for (int x = lo.x; x <= hi.x; ++x) {
+            const glm::dvec3 offset = glm::dvec3(x, y, z) - c;
+            const double distance = glm::length(offset);
+            if (distance > reach || !loaded(x, z)) continue;
+            const Sample old = sample(x, y, z);
+            const double before = old.value();
+            const double hardness = info(old.material()).hardness;
+            if (hardness < 0.0) continue;
+            double after = before;
+            if (brush.mode == SculptMode::Dig) {
+                after = std::min(before, std::max(before - brush.rate / hardness, distance - brush.radius));
+            } else if (brush.mode == SculptMode::Raise) {
+                after = std::max(before, std::min(before + brush.rate, brush.radius - distance));
+            } else {
+                // Full strength in the middle, easing out so the rim blends in.
+                const double step = brush.rate * std::clamp(1.6 * (1.0 - distance / brush.radius), 0.0, 1.0);
+                after = before + std::clamp(-glm::dot(offset, brush.normal) - before, -step / hardness, step);
+            }
+            if ((before > 1.6 && after > 1.6) || (before < -1.6 && after < -1.6)) continue; // no visible effect
+            if (after > before) {
+                if (brush.body) {
+                    const auto gap = glm::dvec3(x, y, z) - *brush.body;
+                    if (std::hypot(gap.x, gap.z) < 1.0 && gap.y > 1.0 && gap.y < 2.6) continue;
+                }
+                const double cost = occupancy(after) - occupancy(before);
+                if (cost > 0.0 && spent + cost > brush.soil) continue;
+                spent += cost;
+            }
+            Sample next{Sample::encode(after), static_cast<std::uint8_t>(old.tag | Sample::EditedBit)};
+            if (next.density == old.density) continue;
+            const double volume = occupancy(next.value()) - occupancy(before);
+            result.soil -= volume;
+            if (volume < 0.0) {
+                if (old.material() == Material::Iron) result.iron -= volume;
+                if (old.material() == Material::Crystal) result.crystal -= volume;
+            } else if (volume > 0.0) {
+                // Refilled ground is always soil, so ore cannot be dug twice.
+                next.tag = static_cast<std::uint8_t>(Material::Soil) | Sample::EditedBit;
+            }
+            changes.push_back({x, y, z, next});
+        }
+    }
+    if (changes.empty()) return result;
+    result.changed = true;
+
+    for (const auto& e : changes) {
+        const ChunkPos owner{floorDiv(e.x, ChunkSize), floorDiv(e.z, ChunkSize)};
+        auto& column = impl_->columnEdits(owner);
+        column.samples.insert_or_assign(editKey(e.x - owner.x * ChunkSize, e.y, e.z - owner.z * ChunkSize), e.sample);
+        column.dirty = true;
+    }
+    for (int cz = floorDiv(lo.z - 1, ChunkSize); cz <= floorDiv(hi.z + 1, ChunkSize); ++cz) {
+        for (int cx = floorDiv(lo.x - 1, ChunkSize); cx <= floorDiv(hi.x + 1, ChunkSize); ++cx) {
+            const auto found = impl_->columns.find({cx, cz});
             if (found == impl_->columns.end()) continue;
             auto& entry = found->second;
+            const auto touches = [&](const Change& e) { return withinHalo(e.x - cx * ChunkSize, e.z - cz * ChunkSize); };
+            if (std::none_of(changes.begin(), changes.end(), touches)) continue;
             ++entry.revision;
             entry.needsMesh = true;
             if (!entry.data) continue;
@@ -327,30 +449,34 @@ bool World::setBlock(BlockPos pos, Block block) {
             if (entry.data.use_count() != 1) entry.data = std::make_shared<ChunkData>(*entry.data);
             // use_count() is a relaxed load; pair with the worker's final release.
             else std::atomic_thread_fence(std::memory_order_acquire);
-            entry.data->set(pos.x - neighbor.x * ChunkSize, pos.y,
-                            pos.z - neighbor.z * ChunkSize, block);
+            std::vector<const Prop*> standing;
+            for (const auto& prop : *entry.props) if (prop.standing(*entry.data)) standing.push_back(&prop);
+            for (const auto& e : changes) if (touches(e)) entry.data->set(e.x - cx * ChunkSize, e.y, e.z - cz * ChunkSize, e.sample);
+            for (const auto* prop : standing) if (!prop->standing(*entry.data)) {
+                result.fallen.push_back({prop->kind, glm::dvec3(prop->position) + glm::dvec3(cx * ChunkSize, 0, cz * ChunkSize)});
+            }
         }
     }
-    return true;
+    return result;
 }
 
 void World::save(const PlayerState& player) {
-    std::vector<Edit> edits;
-    for (const auto& [column, changes] : impl_->unsaved) {
-        (void)column;
-        for (const auto& [key, edit] : changes) {
-            (void)key;
-            edits.push_back(edit);
-        }
+    std::vector<ColumnRecord> records;
+    for (const auto& [pos, column] : impl_->edits) {
+        if (!column.dirty) continue;
+        ColumnRecord record{pos, {}};
+        record.edits.reserve(column.samples.size());
+        for (const auto& [key, sample] : column.samples) record.edits.push_back({key, sample});
+        records.push_back(std::move(record));
     }
-    impl_->store.save(edits, player);
-    impl_->unsaved.clear(); // Only clear after the transaction commits successfully.
+    impl_->store.save(records, player);
+    for (auto& [pos, column] : impl_->edits) { (void)pos; column.dirty = false; } // only after the commit succeeds
 }
 
 std::vector<MeshUpdate> World::takeMeshUpdates() {
     std::vector<MeshUpdate> result;
     result.reserve(impl_->uploads.size());
-    for (auto& [pos, mesh] : impl_->uploads) result.push_back({pos, std::move(mesh)});
+    for (auto& [pos, update] : impl_->uploads) { (void)pos; result.push_back(std::move(update)); }
     impl_->uploads.clear();
     return result;
 }
@@ -368,9 +494,9 @@ WorldStats World::stats() const {
         (void)pos;
         result.resident += entry.data ? 1U : 0U;
     }
-    for (const auto& [pos, edits] : impl_->unsaved) {
+    for (const auto& [pos, column] : impl_->edits) {
         (void)pos;
-        result.dirtyEdits += edits.size();
+        if (column.dirty) result.dirtyEdits += column.samples.size();
     }
     result.pending = impl_->outstanding;
     result.lastGenerationMs = impl_->lastGenerationMs;
@@ -380,4 +506,89 @@ WorldStats World::stats() const {
 
 int World::radius() const { return impl_->radius; }
 const Terrain& World::terrain() const { return impl_->terrain; }
+
+std::optional<RayHit> raycast(const World& world, glm::dvec3 origin, glm::dvec3 direction, double reach) {
+    const double length = glm::length(direction);
+    if (!std::isfinite(length) || length < 1.0e-9 || !std::isfinite(origin.x + origin.y + origin.z) ||
+        !std::isfinite(reach) || reach < 0.0 || reach > 256.0) return std::nullopt;
+    direction /= length;
+    constexpr double Step = 0.15;
+    double clear = 0.0;
+    for (double t = 0.0;; t += Step) {
+        t = std::min(t, reach);
+        const auto p = origin + direction * t;
+        if (!world.loaded(p.x, p.z)) return std::nullopt;
+        if (world.field(p).density > 0.0) {
+            double solid = t;
+            for (int i = 0; i < 8; ++i) {
+                const double middle = (clear + solid) * 0.5;
+                (world.field(origin + direction * middle).density > 0.0 ? solid : clear) = middle;
+            }
+            RayHit hit;
+            hit.distance = solid;
+            hit.position = origin + direction * solid;
+            const auto gradient = world.field(hit.position).gradient;
+            const double steep = glm::length(gradient);
+            hit.normal = steep > 1.0e-6 ? -gradient / steep : -direction;
+            // Report the solid corner closest to the surface, as the mesh does.
+            const glm::ivec3 cell(glm::floor(hit.position));
+            int nearest = 128;
+            for (int i = 0; i < 8; ++i) {
+                const auto s = world.sample(cell.x + (i & 1), cell.y + (i >> 1 & 1), cell.z + (i >> 2));
+                if (s.solid() && s.density < nearest) { nearest = s.density; hit.material = s.material(); }
+            }
+            return hit;
+        }
+        if (t >= reach) return std::nullopt;
+        clear = t;
+    }
+}
+
+Contact moveBody(const World& world, glm::dvec3& feet, glm::dvec3 motion, double radius, double height) {
+    Contact contact;
+    const double length = glm::length(motion);
+    if (!std::isfinite(length)) return contact;
+    const int steps = std::clamp(static_cast<int>(std::ceil(length / 0.15)), 1, 64);
+    const auto obstacles = world.obstacles(feet);
+    const std::array<double, 3> spheres = {radius, std::max(radius, height * 0.5), std::max(radius, height - radius)};
+    for (int step = 0; step < steps; ++step) {
+        auto next = feet + motion / static_cast<double>(steps);
+        // Ground that has not streamed in yet is a wall, not a hole.
+        if (!world.loaded(next.x, next.z)) { next.x = feet.x; next.z = feet.z; contact.wall = true; }
+        feet = next;
+        for (const auto& o : obstacles) {
+            const glm::dvec2 gap(feet.x - o.x, feet.z - o.z);
+            const double distance = glm::length(gap), reach = radius + o.w;
+            if (distance >= reach || feet.y > o.y + 2.2 || feet.y + height < o.y) continue;
+            const auto away = distance > 1.0e-6 ? gap / distance : glm::dvec2(1, 0);
+            feet.x = o.x + away.x * reach;
+            feet.z = o.z + away.y * reach;
+            contact.wall = true;
+        }
+        for (int pass = 0; pass < 4; ++pass) {
+            bool touching = false;
+            for (std::size_t i = 0; i < spheres.size(); ++i) {
+                const auto f = world.field(feet + glm::dvec3(0, spheres[i], 0));
+                const double steep = glm::length(f.gradient);
+                if (steep < 0.05) { // saturated: far from any surface, or buried
+                    if (f.density > 0.5 && world.loaded(feet.x, feet.z)) { feet.y += 0.1; touching = true; }
+                    continue;
+                }
+                const double depth = std::min(radius + f.density / steep, 0.3);
+                if (depth <= 1.0e-4) continue;
+                touching = true;
+                const auto normal = -f.gradient / steep;
+                if (i == 0 && normal.y > 0.6) {
+                    feet.y += std::min(depth / normal.y, 0.3);
+                    contact.ground = true;
+                } else {
+                    feet += normal * depth;
+                    (normal.y < -0.5 ? contact.ceiling : contact.wall) = true;
+                }
+            }
+            if (!touching) break;
+        }
+    }
+    return contact;
+}
 } // namespace ashfall

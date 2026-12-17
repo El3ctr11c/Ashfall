@@ -21,12 +21,14 @@ struct Creature {
     double windup{};   // above zero while telegraphing an attack
     double hurt{};     // above zero while flashing from a hit
     double stride{};   // distance walked, drives the leg animation
+    float exposure = 1.0F; // daylight reaching it, refreshed a few times a second
     bool grounded = false;
 };
 struct Projectile {
     glm::dvec3 position{}, velocity{};
     double life{};
     bool reflected = false; // parried shots hurt creatures instead of the player
+    bool charge = false;    // thrown explosive: falls, then blasts on contact
 };
 struct Particle {
     glm::dvec3 position{}, velocity{};
@@ -46,13 +48,16 @@ public:
     static constexpr std::size_t ParticleLimit = 400;
     explicit Creatures(std::uint32_t seed = 1, bool spawning = true) : random_(seed), spawning_(spawning) {}
     [[nodiscard]] static bool night(double dayTime) { return dayTime > 0.5; }
-    void step(const World& world, Player& player, double dt);
+    void step(World& world, Player& player, double dt); // shots carve the ground they hit
     Creature& spawn(CreatureKind kind, glm::dvec3 position);
     // Nearest creature along the player's view that is not hidden behind terrain.
     [[nodiscard]] std::optional<CreatureHit> aim(const World& world, const Player& player, double reach) const;
     std::string strike(const World& world, Player& player);
     bool parry(const Player& player); // send an incoming shot where the player looks
-    std::string fireSlug(const World& world, Player& player); // consumes one iron ore
+    std::string fireSlug(World& world, Player& player); // consumes one iron
+    std::string throwCharge(Player& player); // consumes one charge
+    void explode(World& world, Player& player, glm::dvec3 center);
+    void debris(const SculptResult& result); // scenery knocked down by digging
     void burst(glm::dvec3 position, glm::vec3 color, int count, double speed, bool glowing = false);
     void clear();
     [[nodiscard]] std::span<const Creature> creatures() const { return creatures_; }
@@ -64,14 +69,14 @@ private:
     void trySpawn(const World& world, const Player& player);
     void stepHusk(const World& world, Player& player, Creature& creature, double dt);
     void stepEmber(const World& world, const Player& player, Creature& creature, double dt);
-    void stepProjectiles(const World& world, Player& player, double dt);
+    void stepProjectiles(World& world, Player& player, double dt);
     void stepParticles(const World& world, double dt);
     void wound(Creature& creature, double amount, glm::dvec3 direction);
     std::string reward(Player& player, const Creature& creature);
     void reap();
     std::minstd_rand random_;
     bool spawning_;
-    double spawnTimer_ = 4.0;
+    double spawnTimer_ = 4.0, lightTimer_ = 0.0;
     std::vector<Creature> creatures_;
     std::vector<Projectile> projectiles_;
     std::vector<Particle> particles_;

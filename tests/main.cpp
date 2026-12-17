@@ -7,7 +7,7 @@ void testCreatures();
 void testConfig();
 int main() {
     try {
-        testTerrain();std::cout<<"PASS terrain + greedy meshing\n";
+        testTerrain();std::cout<<"PASS terrain + meshing\n";
         testWorld();std::cout<<"PASS persistence + streaming\n";
         testPlayer();std::cout<<"PASS physics + gameplay\n";
         testCreatures();std::cout<<"PASS creatures + combat\n";

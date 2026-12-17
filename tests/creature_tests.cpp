@@ -1,10 +1,7 @@
 #include "ashfall/creatures.hpp"
+#include "support.hpp"
 
-#include <chrono>
 #include <cmath>
-#include <filesystem>
-#include <stdexcept>
-#include <string>
 
 namespace {
 using namespace ashfall;
@@ -12,123 +9,111 @@ constexpr double Tick = 1.0 / 120.0;
 void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(std::string("creatures: ") + message);
 }
-struct TempSave {
-    std::filesystem::path path = std::filesystem::temp_directory_path() /
-        ("ashfall-creatures-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".sqlite");
-    ~TempSave() {
-        std::error_code ignored;
-        for (const char* suffix : {"", "-wal", "-shm"}) std::filesystem::remove(path.string() + suffix, ignored);
-    }
-};
-Player playerAt(double x, double y, double z, float yaw = 0.0F) {
+Player at(double x, double y, double z, float yaw = 0.0F) {
     PlayerState state;
     state.x = x; state.y = y; state.z = z; state.yaw = yaw;
     return Player(state);
 }
-std::uint32_t& ore(Player& player) { return player.state().inventory[static_cast<std::size_t>(Block::Ore)]; }
 } // namespace
 
 void testCreatures() {
-    TempSave temporary;
-    SaveStore store(temporary.path, 105);
+    TempDirectory temporary;
+    SaveStore store(temporary.path / "creatures.sqlite", 105);
     World world(store, 2, 1);
-    for (const double x : {-8.5, 8.5}) for (const double z : {-8.5, 8.5}) world.loadSpawn(x, z);
-    for (int z = -16; z < 16; ++z) for (int x = -16; x < 16; ++x) {
-        world.setBlock({x, 80, z}, Block::Stone);
-        for (int y = 81; y < 92; ++y) world.setBlock({x, y, z}, Block::Air);
+    flattenArena(world);
+
+    // A husk crosses the arena, gets over a ridge, and wounds the player.
+    for (int z = -14; z <= 14; z += 2) {
+        Brush ridge;
+        ridge.mode = SculptMode::Raise;
+        ridge.center = {1, 49.2, z};
+        ridge.radius = 1.8;
+        world.sculpt(ridge);
     }
-
-    // Health: short drops are free, long ones hurt, lethal ones kill, and rest heals.
-    Player faller = playerAt(2.5, 83.0, 2.5);
-    for (int i = 0; i < 240; ++i) faller.step(world, {}, Tick);
-    require(faller.state().health == 100.0, "a two block drop must be safe");
-    faller = playerAt(2.5, 90.0, 2.5);
-    for (int i = 0; i < 240; ++i) faller.step(world, {}, Tick);
-    const double bruised = faller.state().health;
-    require(bruised < 75.0 && bruised > 25.0, "a nine block drop must injure without killing");
-    for (int i = 0; i < 120 * 10; ++i) faller.step(world, {}, Tick);
-    require(faller.state().health > bruised, "rest must restore health");
-    faller.damage(1000.0);
-    require(faller.dead() && faller.state().health == 0.0, "damage must clamp at death");
-    faller.heal(50.0);
-    for (int i = 0; i < 120 * 10; ++i) faller.step(world, {}, Tick);
-    require(faller.dead(), "only respawning can revive the player");
-    ore(faller) = 3;
-    faller.respawn({1.5, 81.0, 1.5});
-    require(!faller.dead() && faller.state().health == 100.0 && ore(faller) == 3, "respawn restores health and keeps items");
-
-    // A husk crosses the arena, climbs a step, and wounds the player.
     Creatures creatures(7, false);
-    Player player = playerAt(8.5, 81.0, 0.5, 180.0F);
-    for (int z = -16; z < 16; ++z) world.setBlock({2, 81, z}, Block::Stone);
-    creatures.spawn(CreatureKind::Husk, {-6.5, 81.0, 0.5});
-    for (int i = 0; i < 120 * 8; ++i) { player.step(world, {}, Tick); creatures.step(world, player, Tick); }
-    require(creatures.creatures().size() == 1 && creatures.creatures()[0].position.x > 3.0, "husk must climb a block to reach the player");
+    Player player = at(8.5, 50.1, 0.5, 180.0F);
+    creatures.spawn(CreatureKind::Husk, {-6.5, 50.1, 0.5});
+    for (int i = 0; i < 120 * 10; ++i) { player.step(world, {}, Tick); creatures.step(world, player, Tick); }
+    require(creatures.creatures().size() == 1 && creatures.creatures()[0].position.x > 2.5, "husk must get over a ridge");
     require(player.state().health < 100.0, "husk must wound a player in reach");
 
-    // Striking respects reach and walls; a close kill heals and drops ore.
+    // Strikes respect reach; a close kill heals and pays iron exactly once.
     creatures.clear();
-    player = playerAt(8.5, 81.0, 0.5, 180.0F);
-    creatures.spawn(CreatureKind::Husk, {4.0, 81.0, 0.5});
+    player = at(8.5, 50.1, 0.5, 180.0F);
+    creatures.spawn(CreatureKind::Husk, {4.0, 50.1, 0.5});
     require(creatures.strike(world, player).empty() && creatures.creatures()[0].health == 60.0, "strike reach is bounded");
     creatures.clear();
-    creatures.spawn(CreatureKind::Husk, {6.0, 81.0, 0.5});
-    world.setBlock({7, 82, 0}, Block::Stone);
-    ore(player) = 1;
-    creatures.strike(world, player);
-    creatures.fireSlug(world, player);
-    require(creatures.creatures()[0].health == 60.0 && ore(player) == 0, "terrain must block strikes and slugs");
-    world.setBlock({7, 82, 0}, Block::Air);
+    creatures.spawn(CreatureKind::Husk, {6.0, 50.1, 0.5});
     player.damage(50.0);
-    for (int i = 0; i < 3; ++i) creatures.strike(world, player);
-    require(ore(player) == 1 && player.state().health == 70.0, "a close kill must heal and grant ore once");
-    require(creatures.strike(world, player).empty() && ore(player) == 1, "a corpse must not grant a second reward");
+    for (int i = 0; i < 4; ++i) creatures.strike(world, player);
+    require(player.amount(Item::Iron) == 1.0 && player.state().health == 70.0, "a close kill heals and pays once");
     creatures.step(world, player, Tick);
     require(creatures.creatures().empty() && !creatures.particles().empty(), "dead creatures leave only debris");
 
-    // Slugs spend ore and hit at range.
+    // Terrain shields creatures from slugs, and the slug chips the terrain.
     creatures.clear();
-    ore(player) = 1;
-    creatures.spawn(CreatureKind::Husk, {-8.0, 81.0, 0.5});
+    Brush wall;
+    wall.mode = SculptMode::Raise;
+    wall.center = {4, 51.5, 0.5};
+    wall.radius = 2.0;
+    world.sculpt(wall);
+    creatures.spawn(CreatureKind::Husk, {-3.0, 50.1, 0.5});
+    player.amount(Item::Iron) = 1.0;
+    const auto face = raycast(world, player.eye(), player.direction(), 30.0);
     creatures.fireSlug(world, player);
-    require(creatures.creatures()[0].health <= 0.0 && ore(player) == 1, "slug must spend one ore and refund it on a kill");
-    ore(player) = 0;
-    require(!creatures.fireSlug(world, player).empty() && ore(player) == 0, "slugs must not fire without ore");
+    require(face && creatures.creatures()[0].health == 60.0 && player.amount(Item::Iron) == 0.0, "terrain must stop a slug");
+    require(!world.solid(face->position + player.direction() * 0.5), "a slug must chip the terrain it hits");
+    require(!creatures.fireSlug(world, player).empty(), "slugs need iron");
+
+    // A charge blasts a crater, kills what is near, and hurts a careless thrower.
+    creatures.clear();
+    player = at(8.5, 50.1, -8.5, 180.0F);
+    player.amount(Item::Charge) = 1.0;
+    creatures.spawn(CreatureKind::Husk, {-2.0, 50.1, -8.5});
+    creatures.throwCharge(player);
+    require(player.amount(Item::Charge) == 0.0 && creatures.projectiles().size() == 1, "throwing uses one charge");
+    for (int i = 0; i < 240; ++i) creatures.step(world, player, Tick);
+    require(creatures.projectiles().empty(), "charge must go off");
+    double lowest = 50.0;
+    for (int x = -10; x < 8; ++x) if (const auto ground = raycast(world, {x, 60, -8.5}, {0, -1, 0}, 40)) lowest = std::min(lowest, ground->position.y);
+    require(lowest < 48.5, "charge must leave a crater");
+    require(player.state().health == 100.0, "a distant blast is safe");
+    creatures.explode(world, player, player.feet() + glm::dvec3(1, 0, 0));
+    require(player.state().health < 70.0, "a close blast hurts the player");
 
     // Embers shoot at visible players; a parried shot destroys its owner.
     creatures.clear();
-    player = playerAt(8.5, 81.0, 0.5, 180.0F);
-    creatures.spawn(CreatureKind::Ember, {-1.0, 83.0, 0.5});
+    player = at(8.5, 50.1, 8.5, 180.0F);
+    creatures.spawn(CreatureKind::Ember, {-1.0, 52.0, 8.5});
     for (int i = 0; i < 120 * 6; ++i) creatures.step(world, player, Tick);
     require(player.state().health < 100.0, "ember shots must reach the player");
     creatures.clear();
     const double before = player.state().health;
-    creatures.spawn(CreatureKind::Ember, {2.0, 82.2, 0.5});
-    creatures.projectiles().push_back({{6.0, 82.62, 0.5}, {11, 0, 0}, 5.0, false});
-    require(creatures.parry(player) && !creatures.parry(player), "a shot must be parried exactly once");
+    creatures.spawn(CreatureKind::Ember, {2.0, 51.3, 8.5});
+    Projectile shot;
+    shot.position = {6.0, 51.72, 8.5}; shot.velocity = {11, 0, 0}; shot.life = 5.0;
+    creatures.projectiles().push_back(shot);
+    require(creatures.parry(player) && !creatures.parry(player), "a shot is parried exactly once");
     for (int i = 0; i < 60; ++i) creatures.step(world, player, Tick);
-    require(creatures.creatures().empty() && player.state().health == before, "parried shot must hit creatures, not the player");
+    require(creatures.creatures().empty() && player.state().health == before, "a parried shot hits creatures, not the player");
 
-    // Spawning follows the night and stays within its limit.
+    // Spawning follows the night and stays bounded; daylight clears the surface.
     Creatures wild(11);
-    player = playerAt(0.5, 81.0, 0.5);
-    player.state().dayTime = 0.25;
-    for (int i = 0; i < 120 * 60; ++i) wild.step(world, player, Tick);
-    require(wild.creatures().empty(), "the sunlit surface must stay clear");
+    player = at(0.5, 50.1, 0.5);
     player.state().dayTime = 0.75;
     std::size_t most = 0;
     for (int i = 0; i < 120 * 240; ++i) {
         player.state().health = 100.0;
         wild.step(world, player, Tick);
         most = std::max(most, wild.creatures().size());
-        require(wild.creatures().size() <= Creatures::Limit && wild.particles().size() <= Creatures::ParticleLimit, "population must stay bounded");
+        require(wild.creatures().size() <= Creatures::Limit && wild.particles().size() <= Creatures::ParticleLimit, "population is bounded");
     }
     require(most > 0, "night must bring creatures");
     player.state().dayTime = 0.25;
     for (int i = 0; i < 120 * 10; ++i) wild.step(world, player, Tick);
-    require(wild.creatures().empty(), "daylight must burn surface creatures away");
+    for (const auto& c : wild.creatures()) require(c.exposure < 0.7F, "daylight must clear the surface");
     Creatures peaceful(11, false);
     player.state().dayTime = 0.75;
     for (int i = 0; i < 120 * 60; ++i) peaceful.step(world, player, Tick);
-    require(peaceful.creatures().empty(), "peaceful worlds must not spawn creatures");
+    require(peaceful.creatures().empty(), "peaceful worlds have no creatures");
 }

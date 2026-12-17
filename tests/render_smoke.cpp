@@ -59,19 +59,18 @@ int main(int argc,char** argv) {
         constexpr int width=960,height=540;
         Context context;context.initialize(width,height);
         std::cout<<"Renderer: "<<glGetString(GL_RENDERER)<<" | "<<glGetString(GL_VERSION)<<'\n';
-        Renderer renderer;
         Terrain terrain(420);
+        Renderer renderer(terrain);
         std::vector<MeshUpdate> updates;
         std::vector<ChunkPos> resident;
         for(int z=-4;z<=4;++z) for(int x=-4;x<=4;++x) {
-            ChunkPos p{x,z};resident.push_back(p);updates.push_back({p,buildMesh(terrain.generate(p))});
+            ChunkPos p{x,z};const auto data=terrain.generate(p);
+            resident.push_back(p);updates.push_back({p,buildMesh(data),terrain.props(p,data)});
         }
         renderer.sync(std::move(updates),resident);
-        const auto center=terrain.generate({0,0});
-        int ground=WorldHeight-1;
-        while(ground>0 && center.get(8,ground,8)==Block::Air) --ground;
-        PlayerState state;state.x=8.5;state.z=8.5;state.y=ground+1.01;state.yaw=-42;state.pitch=-12;
-        state.inventory[static_cast<std::size_t>(Block::Planks)]=28;
+        PlayerState state;state.x=8.5;state.z=8.5;state.y=terrain.height(8.5,8.5)+0.1;state.yaw=-42;state.pitch=-12;
+        state.inventory={120,7,4,1,2};
+        state.beacons.push_back({10.5,terrain.height(10.5,4.5),4.5});
         Player player(state);
         HudState hud;hud.fps=60;hud.frameMs=16.7;hud.radius=4;hud.world.resident=81;
         hud.message="FIRST SHELTER / RENDER VALIDATION";
@@ -81,14 +80,15 @@ int main(int argc,char** argv) {
         const glm::dvec3 side(-facing.z,0,facing.x);
         for(const double offset:{-0.9,0.9}) {
             auto place=front+facing*3.5+side*offset;
-            place.y=terrain.height(static_cast<int>(std::floor(place.x)),static_cast<int>(std::floor(place.z)))+1.0;
+            place.y=terrain.height(place.x,place.z);
             auto& husk=creatures.spawn(CreatureKind::Husk,place);
             husk.yaw=std::atan2(-facing.z,-facing.x)+offset*0.5;husk.stride=0.6+offset*0.5;
             if(offset>0) husk.windup=0.2;
         }
         auto& ember=creatures.spawn(CreatureKind::Ember,front+facing*5.0+side*3.0+glm::dvec3(0,1.8,0));
         ember.yaw=std::atan2(-facing.z,-facing.x);ember.windup=0.3;
-        creatures.projectiles().push_back({front+facing*3.0-side*2.2+glm::dvec3(0,1.6,0),{},1.3,false});
+        Projectile shot;shot.position=front+facing*3.0-side*2.2+glm::dvec3(0,1.6,0);shot.life=1.3;
+        creatures.projectiles().push_back(shot);
         creatures.burst(front+facing*3.2+side*0.9+glm::dvec3(0,1.2,0),{0.62F,0.03F,0.03F},30,1.0);
         renderer.draw(player,width,height,{},hud);
         const auto emptyTriangles=renderer.stats().triangles;
@@ -117,7 +117,8 @@ int main(int argc,char** argv) {
         // Exercise resize, pause UI, and GPU chunk eviction, not just shader compilation.
         hud.paused=true;hud.debug=true;renderer.draw(player,width,height,{1.0F,0,false},hud);
         renderer.sync({},{});renderer.draw(player,width,height,{0.5F,20,false},hud);
-        if(renderer.stats().drawCalls!=0) throw std::runtime_error("Evicted meshes still render");
+        // Only the distant landscape and the held tool may remain.
+        if(renderer.stats().drawCalls>3) throw std::runtime_error("Evicted meshes still render");
         if(glGetError()!=GL_NO_ERROR) throw std::runtime_error("OpenGL resize/eviction error");
         std::cout<<"PASS shaders, texture array, meshes, creatures, fog, HUD, death screen, resize and eviction; "
                  <<statistics.drawCalls<<" draws, "<<statistics.triangles<<" triangles, "<<colors.size()<<" scene colors\n";

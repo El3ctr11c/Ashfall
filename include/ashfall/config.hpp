@@ -15,7 +15,7 @@ struct Config {
     double autosaveSeconds = 30.0;
     double dayLengthSeconds = 1200.0;
     std::uint32_t seed = 420;
-    std::filesystem::path savePath = "saves/ashfall.sqlite3";
+    std::filesystem::path savePath = "saves/frontier.sqlite3";
     static Config load(const std::filesystem::path& path, bool required = false);
 };
 } // namespace ashfall

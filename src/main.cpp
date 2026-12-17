@@ -63,12 +63,12 @@ Window createWindow(const Config& config) {
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR,3); glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR,3);
     glfwWindowHint(GLFW_OPENGL_PROFILE,GLFW_OPENGL_CORE_PROFILE);
     glfwWindowHint(GLFW_SAMPLES,0); glfwWindowHint(GLFW_DEPTH_BITS,16);
-    GLFWwindow* result=glfwCreateWindow(config.width,config.height,"ASHFALL | First shelter",nullptr,nullptr);
+    GLFWwindow* result=glfwCreateWindow(config.width,config.height,"ASHFALL",nullptr,nullptr);
     if(!result) {
         std::cerr<<"OpenGL 3.3 unavailable; trying the OpenGL 3.1 compatibility path.\n";
         glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR,1);
         glfwWindowHint(GLFW_OPENGL_PROFILE,GLFW_OPENGL_ANY_PROFILE);
-        result=glfwCreateWindow(config.width,config.height,"ASHFALL | First shelter",nullptr,nullptr);
+        result=glfwCreateWindow(config.width,config.height,"ASHFALL",nullptr,nullptr);
     }
     if(!result) throw std::runtime_error("OpenGL 3.1 or newer is required. Check glxinfo -B on Linux and install your GPU driver.");
     Window window(result);
@@ -119,15 +119,17 @@ struct Session {
     Creatures creatures;
     static constexpr double SpawnX=8.5,SpawnZ=8.5;
     explicit Session(const Config& config):store(config.savePath,config.seed),creatures(std::random_device{}(),config.creatures) {reload(config);}
-    static double groundAt(const World& world,double px,double pz) {
-        const int x=static_cast<int>(std::floor(px)),z=static_cast<int>(std::floor(pz));
-        int y=WorldHeight-1;
-        while(y>0&&!info(world.block(x,y,z)).solid) --y;
-        return y+1.01;
+    static double groundAt(const World& world,double x,double z) {
+        const auto ground=raycast(world,{x,WorldHeight-2.0,z},{0,-1,0},WorldHeight);
+        return (ground?ground->position.y:WorldHeight*0.5)+0.05;
     }
     void respawn() {
-        world->loadSpawn(SpawnX,SpawnZ);
-        player.respawn({SpawnX,groundAt(*world,SpawnX,SpawnZ),SpawnZ});
+        glm::dvec3 place(SpawnX,0,SpawnZ);
+        const auto& beacons=player.state().beacons;
+        if(!beacons.empty()) place=beacons.back()+glm::dvec3(0.8,0.3,0);
+        world->loadSpawn(place.x,place.z);
+        if(beacons.empty() || world->solid(place+glm::dvec3(0,0.9,0))) place.y=groundAt(*world,place.x,place.z);
+        player.respawn(place);
         creatures.clear();
     }
     void reload(const Config& config) {
@@ -136,13 +138,8 @@ struct Session {
         PlayerState state=saved.value_or(PlayerState{});
         if(!saved) {state.x=SpawnX;state.z=SpawnZ;state.yaw=-42;state.pitch=-10;}
         nextWorld->loadSpawn(state.x,state.z);
-        auto obstructed=[&](double feet) {
-            const int x=static_cast<int>(std::floor(state.x)),z=static_cast<int>(std::floor(state.z));
-            for(int y=static_cast<int>(std::floor(feet));y<=static_cast<int>(std::floor(feet+Player::Height-0.001));++y)
-                if(info(nextWorld->block(x,y,z)).solid) return true;
-            return false;
-        };
-        if(!saved || obstructed(state.y)) state.y=groundAt(*nextWorld,state.x,state.z);
+        const bool buried=saved && nextWorld->solid({state.x,state.y+0.9,state.z});
+        if(!saved || buried) state.y=groundAt(*nextWorld,state.x,state.z);
         world=std::move(nextWorld);player=Player(state);creatures.clear();
     }
 };
@@ -165,15 +162,15 @@ int run(const Arguments& args) {
     Window window=createWindow(config);
     glfwSwapInterval(config.vsync?1:0);
     Input input;bindInput(window.get(),input);
-    Renderer renderer;
     Session session(config);
+    Renderer renderer(session.world->terrain());
     std::cout<<"World seed "<<session.store.seed()<<", save "<<config.savePath
              <<", radius "<<config.viewRadius<<", workers "<<config.workers<<'\n';
     HudState hud;hud.radius=config.viewRadius;
-    hud.message="FIRST SHELTER: MINE TIMBER. CRAFT PLANKS. BUILD.";
+    hud.message="DIG IN BEFORE DARK. FIND IRON AND CRYSTAL BELOW.";
     double messageUntil=glfwGetTime()+9;
     double previous=glfwGetTime(),start=previous,autosaveAt=previous+config.autosaveSeconds;
-    double accumulator=0,placeCooldown=0,strikeCooldown=0,slugCooldown=0,frameAverage=1.0/60.0,titleAt=previous;
+    double accumulator=0,strikeCooldown=0,slugCooldown=0,frameAverage=1.0/60.0,titleAt=previous;
     int frames=0;
     std::vector<double> benchmarkTimes;
     benchmarkTimes.reserve(10'000);
@@ -184,7 +181,7 @@ int run(const Arguments& args) {
     };
     auto held=[&](int key){return glfwGetKey(window.get(),key)==GLFW_PRESS;};
     auto pressed=[&](int key){return input.pressed[static_cast<std::size_t>(key)];};
-    bool cleanExit=false,mouseWasDown=false;
+    bool cleanExit=false,mouseWasDown=false,rightWasDown=false;
     while(!glfwWindowShouldClose(window.get())) {
         const double now=glfwGetTime(),rawDt=now-previous;
         previous=now;
@@ -212,16 +209,18 @@ int run(const Arguments& args) {
         }
         if(hud.paused && pressed(GLFW_KEY_Q) && save()) {cleanExit=true;break;}
         if(input.captured && session.player.dead()) {
-            if(pressed(GLFW_KEY_SPACE)) {session.respawn();accumulator=0;message("YOU RISE WHERE YOU BEGAN");}
+            if(pressed(GLFW_KEY_SPACE)) {session.respawn();accumulator=0;message("YOU RISE AGAIN");}
         } else if(input.captured) {
             session.player.look(input.lookX,input.lookY,config.sensitivity);
-            for(int i=0;i<9;++i) if(pressed(GLFW_KEY_1+i)) session.player.state().selected=i;
+            for(int i=0;i<ToolCount;++i) if(pressed(GLFW_KEY_1+i)) session.player.state().selected=i;
             if(input.scroll!=0) {
                 const int step=input.scroll>0?-1:1;
-                session.player.state().selected=(session.player.state().selected+step+9)%9;
+                session.player.state().selected=(session.player.state().selected+step+ToolCount)%ToolCount;
             }
-            if(pressed(GLFW_KEY_R)) message(session.player.craftPlanks());
-            if(pressed(GLFW_KEY_G)) message(session.player.craftGlass());
+            if(pressed(GLFW_KEY_LEFT_BRACKET)) session.player.resizeBrush(-0.4);
+            if(pressed(GLFW_KEY_RIGHT_BRACKET)) session.player.resizeBrush(0.4);
+            if(pressed(GLFW_KEY_R)) message(session.player.craftBeacon());
+            if(pressed(GLFW_KEY_G)) message(session.player.craftCharge());
         }
         input.lookX=0;input.lookY=0;input.scroll=0;
         session.world->update(session.player.state().x,session.player.state().z);
@@ -244,7 +243,7 @@ int run(const Arguments& args) {
             auto& day=session.player.state().dayTime;
             day=std::fmod(day+dt/config.dayLengthSeconds,1.0);
             if(alive && session.player.dead()) message("KILLED");
-            hud.target=raycast(*session.world,session.player.eye(),session.player.direction());
+            hud.target=raycast(*session.world,session.player.eye(),session.player.direction(),Player::Reach);
             const auto enemy=session.creatures.aim(*session.world,session.player,Creatures::SlugReach);
             hud.enemy={};
             if(enemy) {
@@ -260,26 +259,39 @@ int run(const Arguments& args) {
             } else if(mouseDown && !resumed && inReach && strikeCooldown<=0) {
                 message(session.creatures.strike(*session.world,session.player));strikeCooldown=0.35;
             }
+            const bool previousMouse=mouseWasDown;
             mouseWasDown=mouseDown;
-            // A strike that just landed should not chip away at the wall behind it.
-            const bool mining=mouseDown && !resumed && !inReach && strikeCooldown<=0 && !session.player.dead();
-            const auto mined=hud.target;
-            const auto minedMessage=session.player.mine(*session.world,hud.target,mining,dt);
-            if(mined && !minedMessage.empty() && session.world->block(mined->block.x,mined->block.y,mined->block.z)==Block::Air) {
-                const auto& rgb=info(mined->material).color;
-                session.creatures.burst(glm::dvec3(mined->block.x,mined->block.y,mined->block.z)+0.5,
-                                        glm::vec3(rgb[0],rgb[1],rgb[2])/255.0F,14,3.0);
+            const bool pressedMouse=mouseDown && !previousMouse;
+            if(pressedMouse && !resumed && !inReach) message(session.player.takeBeacon(*session.world));
+            const bool ready=!resumed && !session.player.dead();
+            // A strike that just landed should not also dig into the ground behind it.
+            const bool digging=mouseDown && ready && !inReach && strikeCooldown<=0;
+            const bool rightDown=glfwGetMouseButton(window.get(),GLFW_MOUSE_BUTTON_RIGHT)==GLFW_PRESS;
+            const bool rightPressed=rightDown && !rightWasDown;
+            rightWasDown=rightDown;
+            const auto tool=static_cast<Tool>(session.player.state().selected);
+            const bool shaping=rightDown && ready && !digging && (tool==Tool::Raise || tool==Tool::Flatten);
+            if(digging || shaping) {
+                const auto mode=digging?SculptMode::Dig:(tool==Tool::Raise?SculptMode::Raise:SculptMode::Flatten);
+                if(shaping && tool==Tool::Raise && session.player.amount(Item::Soil)<0.5) message("NO SOIL - DIG FIRST");
+                const auto result=session.player.sculpt(*session.world,mode,hud.target,dt);
+                session.creatures.debris(result);
+                if(result.changed && hud.target) {
+                    const auto& rgb=info(hud.target->material).color;
+                    session.creatures.burst(hud.target->position+hud.target->normal*0.2,glm::vec3(rgb[0],rgb[1],rgb[2])/255.0F,3,3.0);
+                }
             }
-            message(minedMessage);
-            if(pressed(GLFW_KEY_F) && slugCooldown<=0 && !session.player.dead()) {
+            if(!shaping) session.player.releaseTool();
+            hud.working=(digging || shaping) && hud.target.has_value();
+            if(rightPressed && ready && tool==Tool::Beacon) message(session.player.placeBeacon(hud.target));
+            if(rightPressed && ready && tool==Tool::Charge) message(session.creatures.throwCharge(session.player));
+            if(pressed(GLFW_KEY_F) && slugCooldown<=0 && ready) {
                 message(session.creatures.fireSlug(*session.world,session.player));slugCooldown=0.5;
             }
-            placeCooldown=std::max(0.0,placeCooldown-dt);
-            if(!session.player.dead() && glfwGetMouseButton(window.get(),GLFW_MOUSE_BUTTON_RIGHT)==GLFW_PRESS && placeCooldown<=0) {
-                message(session.player.place(*session.world,hud.target));placeCooldown=0.20;
-            }
+            session.player.settleBeacons(*session.world,dt);
+            hud.brush=session.player.brush();hud.time=now;
         } else {
-            accumulator=0;session.player.mine(*session.world,std::nullopt,false,0);
+            accumulator=0;hud.working=false;session.player.releaseTool();
         }
         if(now>=autosaveAt && args.benchmark<=0) {save();autosaveAt=now+config.autosaveSeconds;}
         if(now>messageUntil) hud.message.clear();
@@ -314,13 +326,14 @@ int run(const Arguments& args) {
 }
 int main(int argc,char** argv) {
     for(int i=1;i<argc;++i) if(std::string_view(argv[i])=="--help") {
-        std::cout<<"ASHFALL - a persistent voxel first-shelter prototype\n"
+        std::cout<<"ASHFALL - a persistent, fully diggable survival world\n"
                  <<"Usage: ashfall [--config FILE] [--save FILE] [--no-vsync]\n"
                  <<"               [--benchmark-seconds N] [--frames N] [--screenshot FILE.ppm]\n"
                  <<"WASD / mouse: move / look. Space: jump. Shift: sprint.\n"
-                 <<"Hold left mouse: mine and collect. Right mouse: place. 1-9 / wheel: hotbar.\n"
-                 <<"Left mouse also strikes creatures and parries shots. F: fire one iron ore.\n"
-                 <<"R: one log to four planks. G: two sand + ore to glass.\n"
+                 <<"Hold left mouse: dig. Right mouse: use the selected tool (1-4 or wheel):\n"
+                 <<"  raise ground, flatten, place beacon, throw charge. [ and ]: brush size.\n"
+                 <<"Left mouse also strikes creatures, parries shots, and packs up beacons.\n"
+                 <<"F: fire one iron. R: build beacon. G: build charge.\n"
                  <<"F1: guide. F3: stats. F5: save. F9: discard unsaved progress and reload.\n"
                  <<"Esc: pause / release mouse. Q while paused: save and quit.\n";
         return 0;

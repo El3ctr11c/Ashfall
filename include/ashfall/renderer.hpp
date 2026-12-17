@@ -14,6 +14,8 @@ struct HudState {
     std::optional<RayHit> target;
     std::string_view enemy; // creature under the crosshair, empty when none
     float enemyHealth = 0.0F; // fraction
+    double brush = 1.8, time = 0.0;
+    bool working = false; // a terrain tool is running
     bool paused = false, help = true, debug = false;
     int radius = 4;
 };
@@ -25,8 +27,9 @@ struct RenderStyle {
 };
 class Renderer {
 public:
-    Renderer(); // current OpenGL 3.1+ context, GLEW initialized
+    explicit Renderer(const Terrain& terrain); // current OpenGL 3.1+ context, GLEW initialized
     ~Renderer();
+    void setTerrain(const Terrain& terrain); // shapes the distant landscape
     Renderer(const Renderer&) = delete;
     Renderer& operator=(const Renderer&) = delete;
     void sync(std::vector<MeshUpdate> updates, std::span<const ChunkPos> resident);

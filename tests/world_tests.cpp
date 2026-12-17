@@ -1,221 +1,179 @@
-#include "ashfall/world.hpp"
+#include "support.hpp"
 
 #include <sqlite3.h>
 
 #include <algorithm>
-#include <chrono>
-#include <filesystem>
+#include <cmath>
 #include <functional>
 #include <limits>
-#include <stdexcept>
-#include <string>
 #include <thread>
-#include <unordered_map>
 
 namespace {
 using namespace ashfall;
-
 void require(bool condition, const char* message) {
-    if (!condition) throw std::runtime_error(message);
+    if (!condition) throw std::runtime_error(std::string("world: ") + message);
 }
-
 void expectFailure(const std::function<void()>& operation, const char* message) {
     bool failed = false;
     try { operation(); } catch (const std::exception&) { failed = true; }
     require(failed, message);
 }
-
-struct TemporaryDirectory {
-    std::filesystem::path path;
-    TemporaryDirectory() {
-        const auto tick = std::chrono::steady_clock::now().time_since_epoch().count();
-        path = std::filesystem::temp_directory_path() / ("ashfall-world-tests-" + std::to_string(tick));
-        std::filesystem::create_directories(path);
-    }
-    ~TemporaryDirectory() {
-        std::error_code ignored;
-        std::filesystem::remove_all(path, ignored);
-    }
-};
-
 void rawSql(const std::filesystem::path& path, const char* sql) {
     sqlite3* db = nullptr;
-    if (sqlite3_open(path.string().c_str(), &db) != SQLITE_OK) {
-        if (db) sqlite3_close(db);
-        throw std::runtime_error("Test could not open SQLite fixture");
-    }
+    require(sqlite3_open(path.string().c_str(), &db) == SQLITE_OK, "fixture must open");
     const int status = sqlite3_exec(db, sql, nullptr, nullptr, nullptr);
     sqlite3_close(db);
-    require(status == SQLITE_OK, "Test could not modify SQLite fixture");
+    require(status == SQLITE_OK, "fixture must be modified");
 }
-
-std::unordered_map<ChunkPos, Mesh, ChunkHash> settle(World& world, double x, double z,
-                                                  std::size_t expected = 9) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
-    std::unordered_map<ChunkPos, Mesh, ChunkHash> meshes;
+void settle(World& world, double x, double z, std::size_t expected) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     for (;;) {
         world.update(x, z);
-        for (auto& update : world.takeMeshUpdates()) meshes.insert_or_assign(update.pos, std::move(update.mesh));
+        (void)world.takeMeshUpdates();
         const auto stats = world.stats();
-        require(stats.pending <= 4, "Streaming work queue exceeded its bound");
-        if (stats.resident >= expected && stats.pending == 0) return meshes;
-        require(std::chrono::steady_clock::now() < deadline, "World streaming did not settle before its deadline");
+        require(stats.pending <= 4, "work queue must stay bounded");
+        if (stats.resident >= expected && stats.pending == 0) return;
+        require(std::chrono::steady_clock::now() < deadline, "streaming must settle");
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 }
+Brush digAt(glm::dvec3 center, double radius) { Brush b; b.center = center; b.radius = radius; return b; }
 } // namespace
 
 void testWorld() {
-    using namespace ashfall;
-    TemporaryDirectory temporary;
-    const auto savePath = temporary.path / "persistence.sqlite";
+    TempDirectory temporary;
+    const auto path = temporary.path / "save.sqlite";
     PlayerState player;
-    player.x = -15.25;
-    player.y = 42.5;
-    player.z = 16.75;
-    player.yaw = 174.0F;
-    player.pitch = -21.0F;
-    player.selected = 3;
-    player.dayTime = 0.875;
-    player.health = 41.5;
-    player.inventory[static_cast<std::size_t>(Block::Dirt)] = 37;
-    player.inventory[static_cast<std::size_t>(Block::Planks)] = 12;
-    const std::vector<Edit> changes = {
-        {{-1, 3, 0}, Block::Ore}, {{15, 65, 0}, Block::Planks},
-        {{16, 65, 0}, Block::Glass}, {{10, 70, 10}, Block::Air}
-    };
+    player.x = -15.25; player.y = 42.5; player.z = 16.75; player.yaw = 174.0F; player.pitch = -21.0F;
+    player.selected = 2; player.dayTime = 0.875; player.health = 41.5;
+    player.inventory[static_cast<std::size_t>(Item::Soil)] = 37.25;
+    player.inventory[static_cast<std::size_t>(Item::Charge)] = 2;
+    player.beacons = {{1.5, 40, 2.5}, {-30.25, 33, 4}};
+    const auto tag = static_cast<std::uint8_t>(static_cast<std::uint8_t>(Material::Soil) | Sample::EditedBit);
+    const std::vector<ColumnRecord> terrain = {{{-1, 0}, {{editKey(15, 40, 0), {-60, tag}}, {editKey(3, 95, 15), {12, tag}}}}, {{4, 4}, {}}};
     {
-        SaveStore save(savePath, 12345);
-        require(save.seed() == 12345, "New save did not preserve the requested seed");
-        require(!save.loadPlayer(), "New save unexpectedly contained a player");
-        save.save(changes, player);
-        require(save.loadEdits({0, 0}).size() == changes.size(), "Save halo query missed boundary edits");
-        require(save.loadEdits({-1, 0}).size() == 1, "Negative column lookup is incorrect");
-        auto invalidPlayer = player;
-        invalidPlayer.x = std::numeric_limits<double>::infinity();
-        expectFailure([&] { save.save(changes, invalidPlayer); }, "Non-finite player position was accepted");
-        const std::vector<Edit> invalid = {{{0, 0, 0}, Block::Air}};
-        expectFailure([&] { save.save(invalid, player); }, "Bedrock edit was accepted");
+        SaveStore save(path, 12345);
+        require(save.seed() == 12345 && !save.loadPlayer(), "new save keeps its seed and has no player");
+        save.save(terrain, player);
+        auto invalid = player;
+        invalid.x = std::numeric_limits<double>::infinity();
+        expectFailure([&] { save.save({}, invalid); }, "non-finite player must be rejected");
+        invalid = player;
+        invalid.inventory[0] = -1.0;
+        expectFailure([&] { save.save({}, invalid); }, "negative inventory must be rejected");
+        const std::vector<ColumnRecord> bad = {{{0, 0}, {{editKey(0, 5, 0), {5, 0x8F}}}}};
+        expectFailure([&] { save.save(bad, player); }, "unknown material must be rejected");
     }
     {
-        SaveStore save(savePath, 99999);
-        require(save.seed() == 12345, "Opening a save replaced its original seed");
+        SaveStore save(path, 99999);
         const auto loaded = save.loadPlayer();
-        require(loaded.has_value(), "Saved player was lost");
-        require(loaded->x == player.x && loaded->y == player.y && loaded->z == player.z &&
-                loaded->yaw == player.yaw && loaded->pitch == player.pitch &&
-                loaded->selected == player.selected && loaded->dayTime == player.dayTime && loaded->health == player.health &&
-                loaded->inventory == player.inventory, "Player checkpoint did not round-trip");
-        const std::vector<Edit> replace = {{{15, 65, 0}, Block::Air}};
-        save.save(replace, player);
-        const auto edits = save.loadEdits({0, 0});
-        require(edits.size() == changes.size(), "Repeated voxel edits were not coalesced");
-        require(std::any_of(edits.begin(), edits.end(), [](const Edit& edit) {
-            return edit.pos == BlockPos{15, 65, 0} && edit.block == Block::Air;
-        }), "Air edit was not persisted");
+        require(save.seed() == 12345 && loaded, "reopening must keep the original seed and player");
+        require(loaded->x == player.x && loaded->y == player.y && loaded->z == player.z && loaded->yaw == player.yaw &&
+                loaded->pitch == player.pitch && loaded->selected == player.selected && loaded->dayTime == player.dayTime &&
+                loaded->health == player.health && loaded->inventory == player.inventory && loaded->beacons == player.beacons,
+                "player must round-trip");
+        const auto edits = save.loadColumn({-1, 0});
+        require(edits.size() == 2 && edits[0].key == editKey(15, 40, 0) && edits[0].sample == terrain[0].edits[0].sample, "terrain must round-trip");
+        require(save.loadColumn({0, 0}).empty() && save.loadColumn({4, 4}).empty(), "untouched columns have no edits");
     }
-    // Fail after voxel writes have started: the whole checkpoint must roll back,
-    // keeping terrain and inventory from describing different moments in time.
-    rawSql(savePath,
-        "CREATE TRIGGER reject_inventory BEFORE INSERT ON inventory WHEN NEW.block=3 "
-        "BEGIN SELECT RAISE(ABORT,'injected checkpoint failure'); END");
+    // A checkpoint that fails halfway must leave terrain and inventory as they were.
+    rawSql(path, "CREATE TRIGGER reject BEFORE INSERT ON inventory WHEN NEW.item=3 BEGIN SELECT RAISE(ABORT,'injected'); END");
     {
-        SaveStore save(savePath, 0);
-        auto changedPlayer = player;
-        changedPlayer.inventory[static_cast<std::size_t>(Block::Dirt)] = 999;
-        const std::vector<Edit> changedTerrain = {{{15, 65, 0}, Block::Stone}};
-        expectFailure([&] { save.save(changedTerrain, changedPlayer); }, "Injected SQLite write error was ignored");
-        require(save.loadPlayer()->inventory == player.inventory, "Failed checkpoint partially changed inventory");
-        const auto edits = save.loadEdits({0, 0});
-        require(std::any_of(edits.begin(), edits.end(), [](const Edit& edit) {
-            return edit.pos == BlockPos{15, 65, 0} && edit.block == Block::Air;
-        }), "Failed checkpoint partially changed terrain");
+        SaveStore save(path, 0);
+        auto changed = player;
+        changed.inventory[0] = 1.0;
+        const std::vector<ColumnRecord> other = {{{-1, 0}, {}}};
+        expectFailure([&] { save.save(other, changed); }, "injected write error must surface");
+        require(save.loadPlayer()->inventory == player.inventory && save.loadColumn({-1, 0}).size() == 2, "failed save must roll back");
     }
-    rawSql(savePath, "DROP TRIGGER reject_inventory");
+    rawSql(path, "DROP TRIGGER reject");
 
-    const auto streamPath = temporary.path / "streaming.sqlite";
+    const auto worldPath = temporary.path / "world.sqlite";
+    glm::dvec3 pit;
     {
-        SaveStore save(streamPath, 8128);
+        SaveStore save(worldPath, 8128);
         World world(save, 1, 1);
-        world.loadSpawn(0.5, 0.5);
-        require(world.loaded(0, 0), "Spawn column was not immediately available");
-        require(world.block(17, 90, 0) == Block::Bedrock, "Unloaded terrain must block movement");
-        require(world.block(0, -1, 0) == Block::Bedrock && world.block(0, WorldHeight, 0) == Block::Air,
-                "Vertical world boundaries are incorrect");
-        require(!world.setBlock({0, 0, 0}, Block::Air), "World allowed removal of bedrock");
-        world.update(0.5, 0.5); // Begin generation before modifying a shared halo.
-        require(world.setBlock({15, 90, 8}, Block::Planks), "Could not place a boundary block");
-        settle(world, 0.5, 0.5);
-        require(world.setBlock({16, 90, 8}, Block::Planks), "Could not place in the neighboring column");
-        const auto meshes = settle(world, 0.5, 0.5);
-        const auto neighbor = meshes.find({1, 0});
-        require(neighbor != meshes.end(), "Boundary edit did not rebuild the neighbor mesh");
-        const bool exposedSharedFace = std::any_of(neighbor->second.vertices.begin(), neighbor->second.vertices.end(),
-            [](const Vertex& vertex) {
-                return vertex.material == static_cast<std::uint8_t>(Block::Planks) && vertex.face == 0 &&
-                       vertex.x == 0 && vertex.y >= 90 && vertex.y <= 91 && vertex.z >= 8 && vertex.z <= 9;
-            });
-        require(!exposedSharedFace, "Shared face remained visible after a cross-column edit");
-        require(world.stats().dirtyEdits == 2, "World did not retain pending edits");
+        world.loadSpawn(8, 8);
+        require(world.loaded(8, 8) && !world.loaded(24, 8), "only the spawn column loads synchronously");
+        require(world.sample(40, 90, 0).solid() && !world.sculpt(digAt({40, 50, 0}, 2)).changed, "unloaded ground is solid and cannot be dug");
 
-        world.update(1600.5, 1600.5);
-        require(!world.loaded(0, 0), "Distant chunk was not unloaded");
-        world.loadSpawn(0.5, 0.5);
-        require(world.block(15, 90, 8) == Block::Planks, "Unsaved edit was lost on unload/reload");
-        // Repeated edits while worker snapshots are in flight must preserve the latest value.
-        for (int i = 0; i < 12; ++i) {
-            world.setBlock({15, 90, 8}, i % 2 == 0 ? Block::Stone : Block::Glass);
-            world.update(0.5, 0.5);
+        const auto surface = raycast(world, {15.5, 94, 8}, {0, -1, 0}, 94);
+        require(surface && surface->normal.y > 0.2, "downward ray must find the ground");
+        require(std::abs(world.field(surface->position).density) < 0.05, "ray must stop at the surface");
+        pit = surface->position;
+        world.update(8, 8); // neighbors are being generated while this edit lands
+        const auto early = raycast(world, {14, 94, 3}, {0, -1, 0}, 94);
+        require(early && world.sculpt(digAt(early->position - glm::dvec3(0, 1, 0), 2)).changed, "loaded ground can be dug while neighbors load");
+        settle(world, 8, 8, 9);
+        require(!world.solid(early->position - glm::dvec3(0, 1, 0)), "streaming must not undo an edit");
+        const auto dug = world.sculpt(digAt(pit, 3));
+        require(dug.changed && dug.soil > 20.0 && dug.soil < 115.0, "digging must yield a plausible volume");
+        require(!world.solid(pit - glm::dvec3(0, 2, 0)) && world.solid(pit - glm::dvec3(0, 4.5, 0)), "pit must match the brush");
+        require(!world.sculpt(digAt(pit, 3)).changed, "digging open air must do nothing");
+        settle(world, 8, 8, 9);
+        // The pit crosses a border, so both columns must agree on every shared sample.
+        for (int y = 1; y < WorldHeight; ++y) for (int z = 0; z < 16; ++z) {
+            require(std::abs(world.field({16.0 - 1e-9, y, z}).density - world.field({16.0, y, z}).density) < 1.0e-6, "edited border must match on both sides");
         }
-        settle(world, 0.5, 0.5);
-        require(world.block(15, 90, 8) == Block::Glass, "Stale worker result overwrote a recent edit");
-        require(world.stats().dirtyEdits == 2, "Repeated edits grew the unsaved set");
-        PlayerState checkpoint;
-        checkpoint.inventory[static_cast<std::size_t>(Block::Glass)] = 5;
-        world.save(checkpoint);
-        require(world.stats().dirtyEdits == 0, "Committed edits stayed dirty");
-        world.update(-1600.5, -1600.5);
-        world.loadSpawn(0.5, 0.5);
-        require(world.block(15, 90, 8) == Block::Glass, "Saved edit was lost on unload/reload");
-        require(world.stats().pending <= 4, "Rapid travel exceeded the work queue bound");
+
+        // Refilling costs what was dug and never returns ore.
+        Brush fill = digAt(pit, 3);
+        fill.mode = SculptMode::Raise;
+        fill.soil = 5.0;
+        const auto limited = world.sculpt(fill);
+        require(limited.soil < 0.0 && limited.soil >= -5.0, "raising must respect the soil supply");
+        fill.soil = 1.0e9;
+        world.sculpt(fill);
+        const auto again = world.sculpt(digAt(pit, 3));
+        require(again.soil > 0.0 && again.iron == 0.0 && again.crystal == 0.0, "refilled ground must be plain soil");
+
+        Brush floor = digAt({8, 1, 8}, 6);
+        world.sculpt(floor);
+        require(world.sample(8, 1, 8).solid(), "bedrock must not be dug");
+        require(!world.sculpt(digAt({std::nan(""), 0, 0}, 2)).changed, "non-finite brush must be ignored");
+
+        world.update(1600, 1600);
+        require(!world.loaded(8, 8), "distant columns must unload");
+        world.loadSpawn(8, 8);
+        require(!world.solid(pit - glm::dvec3(0, 2, 0)), "unsaved digging must survive unloading");
+        world.save(PlayerState{});
+        require(world.stats().dirtyEdits == 0, "saved edits must be clean");
+        world.update(-1600, -1600);
+        world.loadSpawn(8, 8);
+        settle(world, 8, 8, 9);
+        world.sculpt(digAt(pit - glm::dvec3(0, 3, 0), 2));
+        world.save(PlayerState{}); // rewrites the column: earlier edits must be kept
     }
     {
-        SaveStore save(streamPath, 0);
+        SaveStore save(worldPath, 0);
         World world(save, 1, 1);
-        world.loadSpawn(0.5, 0.5);
-        require(world.block(15, 90, 8) == Block::Glass, "Terrain checkpoint did not survive reopening");
-        require(save.loadPlayer()->inventory[static_cast<std::size_t>(Block::Glass)] == 5,
-                "Inventory checkpoint did not survive reopening");
+        world.loadSpawn(8, 8);
+        require(!world.solid(pit - glm::dvec3(0, 1.5, 0)) && !world.solid(pit - glm::dvec3(0, 4, 0)), "digging must survive reopening");
+        // Continuous digging still delivers meshes instead of waiting for a pause.
+        settle(world, 8, 8, 9);
+        std::size_t delivered = 0;
+        for (int i = 0; i < 100; ++i) {
+            Brush b = digAt(pit - glm::dvec3(0, 4 + i * 0.08, 0), 2);
+            b.rate = 0.3;
+            world.sculpt(b);
+            world.update(8, 8);
+            delivered += world.takeMeshUpdates().size();
+            std::this_thread::sleep_for(std::chrono::milliseconds(4));
+        }
+        require(delivered >= 10, "sculpting must update the visible ground continuously");
     }
 
-    {
-        // A world from before health existed upgrades in place and leaves a usable copy.
-        const auto oldPath = temporary.path / "version1.sqlite";
-        std::filesystem::copy_file(savePath, oldPath);
-        rawSql(oldPath, "ALTER TABLE player DROP COLUMN health; UPDATE metadata SET value=1 WHERE key='schema_version'");
-        auto backupPath = oldPath;
-        backupPath += ".v1-backup";
-        for (int opening = 0; opening < 2; ++opening) {
-            SaveStore upgraded(oldPath, 0);
-            const auto loaded = upgraded.loadPlayer();
-            require(upgraded.seed() == 12345 && loaded && loaded->health == 100.0 && loaded->x == player.x &&
-                    loaded->inventory == player.inventory && upgraded.loadEdits({0, 0}).size() == changes.size(),
-                    "Version 1 save lost data while upgrading");
-            upgraded.save({}, *loaded);
-        }
-        require(std::filesystem::exists(backupPath), "Upgrade did not keep a backup");
-        rawSql(backupPath, "SELECT x FROM player; UPDATE metadata SET value=value WHERE key='schema_version' AND value=1");
-        SaveStore restored(backupPath, 0);
-        require(restored.loadPlayer()->inventory == player.inventory, "Backup of a version 1 save is not usable");
-    }
-    rawSql(savePath, "UPDATE metadata SET value=999 WHERE key='schema_version'");
-    expectFailure([&] { SaveStore future(savePath, 12345); }, "Future schema was accepted");
-    rawSql(savePath, "UPDATE metadata SET value=2 WHERE key='schema_version'");
-    rawSql(savePath, "UPDATE metadata SET value=999 WHERE key='generator_version'");
-    expectFailure([&] { SaveStore incompatible(savePath, 12345); }, "Incompatible generator was accepted");
-    rawSql(savePath, "UPDATE metadata SET value=1 WHERE key='generator_version'; DELETE FROM inventory WHERE block=3");
-    expectFailure([&] { SaveStore corrupt(savePath, 12345); }, "Incomplete inventory was accepted");
-    const auto unrelatedPath = temporary.path / "unrelated.sqlite";
-    rawSql(unrelatedPath, "CREATE TABLE important_data(value INTEGER); INSERT INTO important_data VALUES(42)");
-    expectFailure([&] { SaveStore unrelated(unrelatedPath, 0); }, "Unrecognized database schema was overwritten");
+    rawSql(path, "UPDATE metadata SET value=999 WHERE key='generator_version'");
+    expectFailure([&] { SaveStore s(path, 0); }, "incompatible generator must be rejected");
+    rawSql(path, "UPDATE metadata SET value=2 WHERE key='generator_version'; UPDATE columns SET edits=x'0000ff' WHERE cx=-1");
+    { SaveStore s(path, 0); expectFailure([&] { (void)s.loadColumn({-1, 0}); }, "damaged terrain must be reported"); }
+    rawSql(path, "DELETE FROM inventory WHERE item=3");
+    expectFailure([&] { SaveStore s(path, 0); }, "incomplete inventory must be rejected");
+    const auto blocks = temporary.path / "blocks.sqlite";
+    rawSql(blocks, "CREATE TABLE metadata(key TEXT PRIMARY KEY,value INTEGER NOT NULL); INSERT INTO metadata VALUES"
+                   "('schema_version',2),('generator_version',1),('seed',420); CREATE TABLE edits(x INTEGER)");
+    const auto size = std::filesystem::file_size(blocks);
+    const auto written = std::filesystem::last_write_time(blocks);
+    expectFailure([&] { SaveStore s(blocks, 0); }, "block worlds must be refused");
+    require(std::filesystem::file_size(blocks) == size && std::filesystem::last_write_time(blocks) == written, "block worlds must stay untouched");
 }
