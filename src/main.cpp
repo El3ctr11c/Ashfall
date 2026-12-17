@@ -198,7 +198,11 @@ int run(const Arguments& args,const char* program) {
     std::cout<<"World seed "<<session.store.seed()<<", save "<<config.savePath
              <<", radius "<<config.viewRadius<<", workers "<<config.workers<<'\n';
     HudState hud;hud.radius=config.viewRadius;
-    if(model) hud.credit="CHARACTER MODELS BY @EVANCIAO";
+    if(model) { // an optional line kept beside local models, shown on the pause screen
+        std::ifstream note(locate("assets/characters",program)/"credit.txt");
+        std::getline(note,hud.credit);
+        if(hud.credit.size()>60) hud.credit.resize(60);
+    }
     hud.message="SOMEONE LIVED HERE ONCE. SEARCH WHAT THEY LEFT.";
     double messageUntil=glfwGetTime()+9;
     double previous=glfwGetTime(),start=previous,autosaveAt=previous+config.autosaveSeconds;

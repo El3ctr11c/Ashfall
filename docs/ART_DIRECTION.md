@@ -1,6 +1,6 @@
 # Art direction
 
-Two references guide the look. ULTRAKILL inspires the rendering: chunky low-resolution 3D, crushed color, harsh light, and a red-on-black palette. Astroneer inspires the land: smooth, faceted, colorful ground that can be reshaped anywhere. Nothing from either game is used. The player characters are licensed models by @evanciao; everything else is original.
+Two references guide the look. ULTRAKILL inspires the rendering: chunky low-resolution 3D, crushed color, harsh light, and a red-on-black palette. Astroneer inspires the land: smooth, faceted, colorful ground that can be reshaped anywhere. Nothing from either game is used. Character models are supplied locally and are not part of this repository; everything else is original.
 
 ## Implemented
 

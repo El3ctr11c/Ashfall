@@ -96,11 +96,6 @@ ctest --test-dir build --output-on-failure
 
 Add `-DASHFALL_GL_SMOKE_TEST=ON` when configuring to include an off-screen rendering test (needs EGL), or `-DASHFALL_SANITIZERS=ON` for memory and undefined-behavior checks.
 
-## Credits
-
-- neto model created by @evanciao
-- rnmiku model created by @evanciao
-
 ## Documentation
 
 [Architecture](docs/ARCHITECTURE.md) · [Roadmap](docs/ROADMAP.md) · [Art direction and model guidelines](docs/ART_DIRECTION.md)
