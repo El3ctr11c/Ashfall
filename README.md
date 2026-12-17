@@ -96,6 +96,36 @@ This writes `assets/characters/NAME.char`. Choose one with `character = NAME` in
 
 The mouse orbits the camera, so you can look at your character from any side. The character faces where it walks, and turns to face the view when you dig, fight, or use a tool.
 
+**Armored Neto:** `models/neto-armored/neto-armored.blend` is a separate local copy with dark medieval plate armor, exposed hair, an olive scarf, rounded shoulder plates, and leather straps. It uses the original rig, with textures packed into the file. Select the exported variant with C, or set `character = neto-armored`. The original `models/neto/neto.blend` is preserved. Like the original, this derivative stays out of Git.
+
+To build the variant from your local Neto source:
+
+```sh
+ALSOFT_DRIVERS=null blender -b -noaudio --factory-startup --disable-autoexec --python-exit-code 1 \
+    --python tools/create_armored_neto.py -- --render
+./tools/export_characters.sh
+```
+
+The builder refuses to replace an existing variant unless you pass `--force`; rebuilding replaces manual edits. Armor is in its own collection, with each plate weighted to the rig. Switch the armature from Rest Position to Pose Position to use the original controls. Facial textures use a fixed neutral expression.
+
+## Editable weapon models
+
+The five original weapon sources and their animation clips are in [models/weapons](models/weapons/README.md). Each `.blend` contains separate editable parts, an armature, attachment sockets, packed textures, and a labeled animation preview timeline. Open a file and play the timeline to see idle, equip, fire, secondary fire, and recovery clips.
+
+These are Blender source assets. The game still renders weapons and their motion in C++; it does not yet load these weapon meshes or animation clips. Armored Neto works through the existing character exporter.
+
+```sh
+# Generate missing weapon sources and still previews. Use --force only to rebuild.
+ALSOFT_DRIVERS=null blender -b -noaudio --factory-startup --disable-autoexec --python-exit-code 1 \
+    --python tools/create_weapon_models.py -- --render
+
+# Check all five weapon rigs/clips and the local armored character.
+ALSOFT_DRIVERS=null blender -b -noaudio --factory-startup --disable-autoexec --python-exit-code 1 \
+    --python tools/validate_blender_assets.py
+```
+
+The null audio driver keeps background Blender independent of the desktop audio service. No Blender auto-execution is needed to build, export, or validate these assets.
+
 ## Configuration
 
 Settings are in `config/t420.cfg`. Useful ones: `creatures = false` for peaceful digging, `render_scale`, `color_levels`, and `dither` for the retro look, and `view_radius` for distance. `./build/ashfall --help` lists the command-line options.

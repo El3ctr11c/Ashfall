@@ -1,0 +1,66 @@
+{
+  "weapon": "shotgun",
+  "fps": 60,
+  "units": "meters",
+  "forward": "-Y",
+  "up": "Z",
+  "primary_cooldown_seconds": 0.95,
+  "clips": {
+    "idle": {
+      "action": "shotgun.idle",
+      "frames": [
+        1,
+        121
+      ],
+      "preview_frames": [
+        1,
+        121
+      ]
+    },
+    "equip": {
+      "action": "shotgun.equip",
+      "frames": [
+        1,
+        31
+      ],
+      "preview_frames": [
+        134,
+        164
+      ]
+    },
+    "fire": {
+      "action": "shotgun.fire",
+      "frames": [
+        1,
+        58
+      ],
+      "preview_frames": [
+        177,
+        234
+      ]
+    },
+    "alt_fire": {
+      "action": "shotgun.alt_fire",
+      "frames": [
+        1,
+        85
+      ],
+      "preview_frames": [
+        247,
+        331
+      ]
+    },
+    "recover": {
+      "action": "shotgun.recover",
+      "frames": [
+        1,
+        58
+      ],
+      "preview_frames": [
+        344,
+        401
+      ]
+    }
+  },
+  "runtime_imported": false
+}

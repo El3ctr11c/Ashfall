@@ -1,0 +1,66 @@
+{
+  "weapon": "railgun",
+  "fps": 60,
+  "units": "meters",
+  "forward": "-Y",
+  "up": "Z",
+  "primary_cooldown_seconds": 6.0,
+  "clips": {
+    "idle": {
+      "action": "railgun.idle",
+      "frames": [
+        1,
+        121
+      ],
+      "preview_frames": [
+        1,
+        121
+      ]
+    },
+    "equip": {
+      "action": "railgun.equip",
+      "frames": [
+        1,
+        31
+      ],
+      "preview_frames": [
+        134,
+        164
+      ]
+    },
+    "fire": {
+      "action": "railgun.fire",
+      "frames": [
+        1,
+        361
+      ],
+      "preview_frames": [
+        177,
+        537
+      ]
+    },
+    "alt_fire": {
+      "action": "railgun.alt_fire",
+      "frames": [
+        1,
+        61
+      ],
+      "preview_frames": [
+        550,
+        610
+      ]
+    },
+    "recover": {
+      "action": "railgun.recover",
+      "frames": [
+        1,
+        361
+      ],
+      "preview_frames": [
+        623,
+        983
+      ]
+    }
+  },
+  "runtime_imported": false
+}

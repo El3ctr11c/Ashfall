@@ -1,0 +1,66 @@
+{
+  "weapon": "revolver",
+  "fps": 60,
+  "units": "meters",
+  "forward": "-Y",
+  "up": "Z",
+  "primary_cooldown_seconds": 0.38,
+  "clips": {
+    "idle": {
+      "action": "revolver.idle",
+      "frames": [
+        1,
+        121
+      ],
+      "preview_frames": [
+        1,
+        121
+      ]
+    },
+    "equip": {
+      "action": "revolver.equip",
+      "frames": [
+        1,
+        31
+      ],
+      "preview_frames": [
+        134,
+        164
+      ]
+    },
+    "fire": {
+      "action": "revolver.fire",
+      "frames": [
+        1,
+        24
+      ],
+      "preview_frames": [
+        177,
+        200
+      ]
+    },
+    "alt_fire": {
+      "action": "revolver.alt_fire",
+      "frames": [
+        1,
+        61
+      ],
+      "preview_frames": [
+        213,
+        273
+      ]
+    },
+    "recover": {
+      "action": "revolver.recover",
+      "frames": [
+        1,
+        24
+      ],
+      "preview_frames": [
+        286,
+        309
+      ]
+    }
+  },
+  "runtime_imported": false
+}

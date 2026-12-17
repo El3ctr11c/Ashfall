@@ -6,5 +6,9 @@
 *.ppm
 *.csv
 # Licensed character models: the license forbids redistributing them, so they stay local.
-/models/
+/models/*
+!/models/weapons/
 /assets/characters/
+__pycache__/
+*.blend1
+*.blend2

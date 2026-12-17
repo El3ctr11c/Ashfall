@@ -20,6 +20,10 @@ Everything uses PS1-style vertex wobble, snapping to whole scene pixels. Terrain
 
 **Player:** neto and rn-miku, exported with `tools/export_characters.sh` and animated in code. See [ARCHITECTURE.md](ARCHITECTURE.md). Their lighting is biased toward the key light so painted faces stay readable.
 
+**Armored Neto:** the local `neto-armored` variant follows the supplied helmet-free reference: exposed original hair, a low olive scarf, a curved breastplate, domed shoulders with overlapping lames, leather baldric and belt, gauntlets, tassets, and leg armor. Separate armor and clothing pieces follow the original deform bones. Face and hair retain the source textures; clothing becomes a charcoal underlayer. Warm dark steel, edge highlights, cloth, leather, and rivets share one packed palette image. Build it with `tools/create_armored_neto.py`; the licensed source and derivative remain local.
+
+**Weapon sources:** [five editable Blender models](../models/weapons/README.md), 1,016–1,388 triangles each, follow the current gun silhouettes and colors. Mechanism bones animate the cylinder, pump, spinning barrels, charging coils, and launcher actuator. Each has five actions at 60 fps and a preview reel. The runtime still uses `ModelBuilder::gun`; importing these meshes/actions is a separate engine task.
+
 **Creatures:** the Husk and Ember are still placeholders built from tapered boxes in `ModelBuilder::creature`. Collision sizes are in `info(CreatureKind)` in `src/creatures.cpp`: the Husk is 0.7 wide and 1.9 tall, the Ember 0.8 by 0.8.
 
 What the exporter expects from a model:
@@ -29,4 +33,4 @@ What the exporter expects from a model:
 - **Geometry:** about 500–3,000 triangles, with visible facets.
 - **Textures:** the first image in each material, up to 256×256, with hard cut-out transparency. Shader node effects are ignored.
 
-Not supported yet: authored animation clips, changing facial expressions, finger poses, and alternative textures.
+Not supported by the runtime yet: authored animation clips, changing facial expressions, finger poses, and alternative textures. Weapon clips can be edited and played in Blender.

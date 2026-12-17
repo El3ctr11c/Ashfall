@@ -1,0 +1,66 @@
+{
+  "weapon": "nailgun",
+  "fps": 60,
+  "units": "meters",
+  "forward": "-Y",
+  "up": "Z",
+  "primary_cooldown_seconds": 0.07,
+  "clips": {
+    "idle": {
+      "action": "nailgun.idle",
+      "frames": [
+        1,
+        121
+      ],
+      "preview_frames": [
+        1,
+        121
+      ]
+    },
+    "equip": {
+      "action": "nailgun.equip",
+      "frames": [
+        1,
+        31
+      ],
+      "preview_frames": [
+        134,
+        164
+      ]
+    },
+    "fire": {
+      "action": "nailgun.fire",
+      "frames": [
+        1,
+        5
+      ],
+      "preview_frames": [
+        177,
+        181
+      ]
+    },
+    "alt_fire": {
+      "action": "nailgun.alt_fire",
+      "frames": [
+        1,
+        121
+      ],
+      "preview_frames": [
+        194,
+        314
+      ]
+    },
+    "recover": {
+      "action": "nailgun.recover",
+      "frames": [
+        1,
+        19
+      ],
+      "preview_frames": [
+        327,
+        345
+      ]
+    }
+  },
+  "runtime_imported": false
+}

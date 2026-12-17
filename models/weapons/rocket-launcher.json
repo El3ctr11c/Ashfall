@@ -1,0 +1,66 @@
+{
+  "weapon": "rocket-launcher",
+  "fps": 60,
+  "units": "meters",
+  "forward": "-Y",
+  "up": "Z",
+  "primary_cooldown_seconds": 0.9,
+  "clips": {
+    "idle": {
+      "action": "rocket-launcher.idle",
+      "frames": [
+        1,
+        121
+      ],
+      "preview_frames": [
+        1,
+        121
+      ]
+    },
+    "equip": {
+      "action": "rocket-launcher.equip",
+      "frames": [
+        1,
+        31
+      ],
+      "preview_frames": [
+        134,
+        164
+      ]
+    },
+    "fire": {
+      "action": "rocket-launcher.fire",
+      "frames": [
+        1,
+        55
+      ],
+      "preview_frames": [
+        177,
+        231
+      ]
+    },
+    "alt_fire": {
+      "action": "rocket-launcher.alt_fire",
+      "frames": [
+        1,
+        61
+      ],
+      "preview_frames": [
+        244,
+        304
+      ]
+    },
+    "recover": {
+      "action": "rocket-launcher.recover",
+      "frames": [
+        1,
+        55
+      ],
+      "preview_frames": [
+        317,
+        371
+      ]
+    }
+  },
+  "runtime_imported": false
+}
